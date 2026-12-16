@@ -5,6 +5,9 @@ Assumption: that the 20JAN (tag v0.1.0) version of the Find Lewis code in YARP i
 import pytest 
 import numpy as np
 from yarp.yarpecule.yarpecule import yarpecule as ypcule
+from yarp.yarpecule.lewis.lewis_structure import lewis_struct
+from yarp.yarpecule.lewis.bem_score import return_formals
+from yarp.yarpecule.lewis.find_lewis import _bond_distances
 
 #Define a test function to apply to all test cases
 def assert_invariants(yp_mol, tol=1e-4):
@@ -574,3 +577,77 @@ class TestLewisStructureGeneration:
         assert B[11][12] > 0.0
 
         
+
+
+def _best_under_permutation(smiles, seed):
+    """Run lewis_struct on `smiles` with its atoms renumbered by a seeded permutation (seed 0 = original order)."""
+    mol = ypcule(smiles)
+    adj = np.array(mol.adj_mat)
+    el = [e.lower() for e in mol.elements]
+    perm = np.arange(len(el)) if seed == 0 else np.random.default_rng(seed).permutation(len(el))
+    adj = adj[np.ix_(perm, perm)]
+    el = [el[k] for k in perm]
+    ls = lewis_struct(adj, el, int(mol.q))
+    bmat = np.array(ls._bond_mats[0])
+    return float(ls._scores[0]), return_formals(bmat, el), adj, el
+
+
+class TestExpandedOctetSeed:
+    """
+    gen_init's expanded-octet correction hands each over-full atom's electron to the nearest deficient atom.
+    It used to take the lowest-index deficient atom anywhere in the molecule, so the result depended on atom
+    numbering: depending on the order, a sulfoxide S could donate to a distant carbonyl O or nitrile N, leaving
+    S(2+) with no lone pair plus a carbanion that the greedy search could not repair.
+    """
+
+    @pytest.mark.parametrize("smiles", [
+        "CC(=O)CS(C)=O",                          # sulfoxide + ketone
+        "CS(=O)CC=CC=O",                          # sulfoxide + enal
+        "CS(=O)CC#N",                             # sulfoxide + nitrile
+        "[NH3+]CC(=O)NC(CCS(C)=O)C(=O)[O-]",      # Gly-Met(O) zwitterion fragment
+    ])
+    def test_sulfoxide_is_s_plus_o_minus_in_every_atom_order(self, smiles):
+        scores = set()
+        for seed in range(10):
+            score, fc, adj, el = _best_under_permutation(smiles, seed)
+            scores.add(round(score, 6))
+            s = el.index("s")
+            assert fc[s] == 1, f"seed {seed}: sulfoxide S should be +1, got {fc[s]}"
+            assert [fc[j] for j in range(len(el)) if el[j] == "o" and adj[s][j]] == [-1]
+            assert not any(fc[j] < 0 for j in range(len(el)) if el[j] == "c"), f"seed {seed}: carbanion"
+            assert sum(fc) == 0
+        assert len(scores) == 1, f"best score depends on atom order: {sorted(scores)}"
+
+    def test_sulfoxide_with_nitro_keeps_both_octet_forms(self):
+        # YARP's scorer rates S(2+) with a doubly anionic nitro N slightly better (-0.109 vs -0.087), but that
+        # structure is only reached through the index-order seed; the octet forms must be returned in every order.
+        for seed in range(10):
+            _, fc, _, el = _best_under_permutation("CS(=O)CC[N+](=O)[O-]", seed)
+            assert fc[el.index("s")] == 1 and fc[el.index("n")] == 1, f"seed {seed}"
+
+    @pytest.mark.parametrize("smiles,score", [
+        ("C[N+](=O)[O-]", -0.0196),               # nitromethane
+        ("CS(C)(=O)=O", -0.1087),                 # dimethyl sulfone
+        ("COP(=O)(OC)OC", -0.1016),               # trimethyl phosphate
+        ("C[N+](C)(C)[O-]", -0.0196),             # trimethylamine N-oxide
+    ])
+    def test_unaffected_classes_keep_their_scores(self, smiles, score):
+        for seed in range(5):
+            assert _best_under_permutation(smiles, seed)[0] == pytest.approx(score, abs=1e-4)
+
+    @pytest.mark.xfail(strict=True, reason="aryl sulfoxide with a para carbonyl is still atom-order dependent "
+                       "(same before and after the seed fix): after S donates to its O, valid_bonds lets S "
+                       "pi-bond to the ipso C and pass 1 moves the charge across the ring. Separate issue.")
+    def test_aryl_sulfoxide_para_carbonyl_known_order_dependence(self):
+        for seed in range(12):
+            _, fc, _, el = _best_under_permutation("CS(=O)c1ccc(cc1)C=O", seed)
+            assert fc[el.index("s")] == 1, f"seed {seed}"
+
+    def test_bond_distances(self):
+        # chain 0-1-2-3, ring 4-5-6, isolated atom 7
+        adj = np.zeros((8, 8), dtype=int)
+        for a, b in [(0, 1), (1, 2), (2, 3), (4, 5), (5, 6), (6, 4)]:
+            adj[a, b] = adj[b, a] = 1
+        assert _bond_distances(adj, 0) == {0: 0, 1: 1, 2: 2, 3: 3}
+        assert _bond_distances(adj, 4) == {4: 0, 5: 1, 6: 1}
+        assert _bond_distances(adj, 7) == {7: 0}

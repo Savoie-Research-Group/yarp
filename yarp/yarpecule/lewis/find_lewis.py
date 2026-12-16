@@ -10,6 +10,25 @@ from yarp.yarpecule.hashes import bmat_hash
 from yarp.yarpecule.lewis.bem_score import return_expanded, return_def, return_e, return_formals, return_connections, is_aromatic
 
 
+def _bond_distances(adj_mat, source):
+    """
+    Number of bonds from `source` to every atom reachable from it (breadth-first search on `adj_mat`).
+    Atoms in other fragments are absent from the returned dictionary.
+    """
+    dist = {source: 0}
+    frontier = [source]
+    while frontier:
+        nxt = []
+        for a in frontier:
+            for b in np.flatnonzero(adj_mat[a]):
+                b = int(b)
+                if b not in dist:
+                    dist[b] = dist[a] + 1
+                    nxt.append(b)
+        frontier = nxt
+    return dist
+
+
 def gen_init(obj_fun, adj_mat, elements, rings, q):
     """ 
     A helper-generator for initial guesses for the Lewis structure search algorithm.
@@ -104,12 +123,25 @@ def gen_init(obj_fun, adj_mat, elements, rings, q):
         return_def(bond_mat, e_def)) if _ < 0]
     while (len(e_ind) > 0 and len(d_ind) > 0):
         for i in e_ind:
-            try:
-                def_atom = d_ind.pop(0)
-                bond_mat[def_atom, def_atom] += 1
-                bond_mat[i, i] -= 1
-            except:
+            if len(d_ind) == 0:
                 continue
+            # Give the electron to the nearest deficient atom in the same fragment (fewest bonds away; ties go
+            # to the more electronegative atom, then the lower index). Taking the lowest-index deficient atom
+            # made the result depend on atom numbering: a sulfoxide S could donate to an unrelated carbonyl O
+            # far away instead of its own O. Once valid_bonds closes every shell, the greedy (min_opt) search
+            # only accepts moves that do not raise the score, and any move that relocates that charge first
+            # creates an electron-deficient atom, so the misplaced charge stays. If no deficient atom is
+            # reachable from i, fall back to the previous choice (lowest index).
+            # Note: distances use adj_mat, which still contains the metal-ligand bonds removed from bond_mat above.
+            dist = _bond_distances(adj_mat, i)
+            reachable = [j for j in d_ind if j in dist]
+            if reachable:
+                def_atom = min(reachable, key=lambda j: (dist[j], -el_en[elements[j]], j))
+            else:
+                def_atom = d_ind[0]
+            d_ind.remove(def_atom)
+            bond_mat[def_atom, def_atom] += 1
+            bond_mat[i, i] -= 1
         e_ind = [count for count, _ in enumerate(return_expanded(
             bond_mat, e_exp)) if _ > 0 and bond_mat[count, count] > 0]
         d_ind = [count for count, _ in enumerate(

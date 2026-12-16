@@ -47,7 +47,8 @@ class reaction:
 
     dg_rxn : dict
         Change in Gibbs free energy (dG) of the reaction R --> P (kcal/mol).
-        Computed as reverse_barrier - barrier (for EGAT)
+        Computed as barrier - reverse_barrier, i.e. G(P) - G(R); negative
+        when the product lies below the reactant.
 
     id : str
         Human-readable name of reaction used to generate folders/files.

@@ -473,6 +473,9 @@ def valid_moves(bond_mat, elements, reactive, rings, ring_atoms, bridgeheads, se
     # Fragment label of each atom (atoms joined by bonds of order >= 1). Move 7 only transfers electrons within a fragment.
     frag = _fragments(bond_mat)
 
+    # Formal charges (Move 7 only transfers across fragments from a negatively charged atom)
+    formals = return_formals(bond_mat, elements)
+
     # Loop over the individual atoms and determine the moves that apply
     for i in reactive:
 
@@ -567,9 +570,18 @@ def valid_moves(bond_mat, elements, reactive, rings, ring_atoms, bridgeheads, se
         # This is sometimes needed when j cannot expand its octet (as required by bond formation) but i still needs a full octet.
         # j is any reactive atom in the same fragment within the same separation window as Move 8 (any distance when seps is all zeros,
         # as in the first search pass; within two bonds in the second pass when local_opt=True).
+        # When seps is all zeros (the first pass; also the second pass when local_opt=False) j may also sit in another fragment if j
+        # carries a negative formal charge and neither atom is a metal. Metal-ligand bonds have order 0 here, so ligands of one metal
+        # are separate fragments and may exchange charge this way; the metal itself never does. Without this, a negative charge that the seed or Move 4 left on a less electronegative atom (e.g., a
+        # guanidinium carbon turned carbanion) could never reach an electron-deficient atom (e.g., a carboxylate O radical) in another
+        # fragment, so ion-pair clusters (Arg/Lys with Glu/Asp) came out as carbanions plus O radicals depending on atom order. The
+        # same structure drawn with a covalent linker between the two groups was already repaired by the within-fragment rule.
+        # Neutral donors are left alone, so a neutral radical pair in separate fragments (e.g., CH3 + OH) stays a radical pair.
         if e[i] < el_n_deficient[elements[i]]:
             for j in reactive:
-                if j != i and frag[i] == frag[j] and seps[i, j] < 3 and bond_mat[j, j] > 0 and el_en[elements[i]] > el_en[elements[j]]:
+                if j != i and seps[i, j] < 3 and bond_mat[j, j] > 0 and el_en[elements[i]] > el_en[elements[j]] and (
+                        frag[i] == frag[j] or (seps[i, j] == 0 and formals[j] < 0 and
+                                               elements[i] not in el_metals and elements[j] not in el_metals)):
                     yield [(-1, j, j), (1, i, i)]
 
         # Move 8: i has an expanded octet and unbound electrons, then charge transfer to an atom within three bonds

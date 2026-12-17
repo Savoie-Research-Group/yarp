@@ -651,3 +651,53 @@ class TestExpandedOctetSeed:
         assert _bond_distances(adj, 0) == {0: 0, 1: 1, 2: 2, 3: 3}
         assert _bond_distances(adj, 4) == {4: 0, 5: 1, 6: 1}
         assert _bond_distances(adj, 7) == {7: 0}
+
+
+
+def _lewis_under_permutation(smiles, seed):
+    """Like _best_under_permutation, but returns the lewis_struct object, adjacency and elements."""
+    mol = ypcule(smiles)
+    adj = np.array(mol.adj_mat)
+    el = [e.lower() for e in mol.elements]
+    perm = np.arange(len(el)) if seed == 0 else np.random.default_rng(seed).permutation(len(el))
+    adj = adj[np.ix_(perm, perm)]
+    el = [el[k] for k in perm]
+    return lewis_struct(adj, el, int(mol.q)), adj, el
+
+
+class TestCrossFragmentChargeRepair:
+    """
+    Move 7 may move an electron from a negatively charged atom to an electron-deficient, more electronegative atom in
+    another fragment during the first (global) search pass. Before, electrons only moved between fragments in the seed
+    and in Move 4, so a guanidinium carbon that received an electron there (a carbanion) could not hand it on to a
+    carboxylate O radical in another fragment. Neutral clusters of separate Arg/Lys and Glu/Asp side chains then came
+    out, depending on atom order, as carbanions plus O radicals (M-CSA entry 81 model: two C(-) and four O radicals).
+    """
+
+    def test_guanidinium_ammonium_carboxylate_cluster_in_every_atom_order(self):
+        # Atom orders 11, 18, 23, 24, 31 and 32 gave carbanion + O radical structures before the fix.
+        smiles = "NC(=[NH2+])N.C[NH3+].CC(=O)[O-].CC(=O)[O-]"
+        scores = set()
+        for seed in range(34):
+            ls, adj, el = _lewis_under_permutation(smiles, seed)
+            bmat = np.array(ls._bond_mats[0])
+            fc = return_formals(bmat, el)
+            assert not any(int(bmat[j, j]) % 2 for j in range(len(el))), f"seed {seed}: radicals"
+            assert sorted(int(fc[j]) for j in range(len(el)) if fc[j]) == [-1, -1, 1, 1], f"seed {seed}"
+            assert all(el[j] == "o" for j in range(len(el)) if fc[j] < 0), f"seed {seed}: carbanion"
+            scores.add(round(float(ls._scores[0]), 4))
+        assert scores == {-0.0393}
+
+    @pytest.mark.parametrize("smiles,score,n_unpaired", [
+        ("[CH3].[OH]", 6.1672, 2),             # radical pair: no negative charge to move, stays as before
+        ("CN(C)C.[OH]", 3.6143, 1),            # neutral lone pair donor: not moved across fragments
+        ("[Na+].CC(=O)[O-]", -0.2396, 0),      # metal: never part of a cross-fragment transfer
+        ("C[NH3+].CC(=O)[O-]", -0.0196, 0),
+        ("NC(=[NH2+])N.CC(=O)[O-]", -0.0196, 0),
+    ])
+    def test_other_multi_fragment_inputs_unchanged(self, smiles, score, n_unpaired):
+        for seed in range(5):
+            ls, adj, el = _lewis_under_permutation(smiles, seed)
+            bmat = np.array(ls._bond_mats[0])
+            assert float(ls._scores[0]) == pytest.approx(score, abs=1e-4), f"seed {seed}"
+            assert sum(int(bmat[j, j]) % 2 for j in range(len(el))) == n_unpaired, f"seed {seed}"

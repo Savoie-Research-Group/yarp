@@ -1,4 +1,6 @@
 
+import math
+import numbers
 import os
 from datetime import datetime
 from dataclasses import dataclass, field
@@ -165,6 +167,13 @@ class PostEnumFilters:
     lewis_score: float = 0.0
     formal_charge: float = 2.0
     ring_filter: bool = False
+    formal_charge_relative: Optional[float] = None  # keep products with sum|fc| <= root reactant's + this (inclusive); replaces formal_charge when set
+
+    def __post_init__(self):
+        value = self.formal_charge_relative
+        if value is not None and (isinstance(value, bool) or not isinstance(value, numbers.Real)
+                                  or not math.isfinite(value) or value < 0):
+            raise ValueError("Please provide a finite number >= 0 to 'formal_charge_relative' (or leave it out)")
 
 @dataclass
 class EnumerationConfig:

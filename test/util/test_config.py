@@ -9,7 +9,7 @@ import pytest
 import yarp.util.config
 from yarp.util.config import (
     JobManagerConfig, MLPropConfig, PreOptConfig, ConformerConfig, TSGuessConfig,
-    RPOptConfig, TSOptConfig, IRCValConfig, EnumerationConfig,
+    RPOptConfig, TSOptConfig, IRCValConfig, EnumerationConfig, PostEnumFilters,
 )
 
 DEFAULT_SIF_DIR = str(Path(yarp.util.config.__file__).resolve().parents[2] / "containers")
@@ -235,3 +235,19 @@ class TestEnumerationLonePairOptions:
 
     def test_empty_is_accepted_for_sequential(self):
         assert EnumerationConfig(mode="sequential", lone_pair_elements=[], lone_pair_atoms=[]).lone_pair_elements == []
+
+
+class TestPostEnumFormalChargeRelative:
+    """`formal_charge_relative` is off (None) by default and otherwise a number."""
+
+    def test_defaults_to_none(self):
+        assert PostEnumFilters().formal_charge_relative is None
+
+    @pytest.mark.parametrize("value", [0, 2, 2.5])
+    def test_number_is_kept(self, value):
+        assert PostEnumFilters(formal_charge_relative=value).formal_charge_relative == value
+
+    @pytest.mark.parametrize("value", ["2", True, [2], -1, float("inf"), float("nan")])
+    def test_non_number_negative_or_infinite_is_rejected(self, value):
+        with pytest.raises(ValueError, match="finite number >= 0 to 'formal_charge_relative'"):
+            PostEnumFilters(formal_charge_relative=value)

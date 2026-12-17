@@ -72,6 +72,10 @@ def enumerate_products(r_yp, n_break, n_form, react=[], mode="concerted", exhaus
         Maps missing from r_yp, or outside `react`, are ignored (with a note when
         verbose). Empty keeps the default.
 
+    Note: with the default post-enumeration filter (sum |formal charge| < 2) a
+    thioether's sulfoxide product (S+ O-, sum 2) is still dropped; see
+    filter_enum_products' `fc_relative`.
+
     Returns:
     --------
     products : list of yarpecule objects

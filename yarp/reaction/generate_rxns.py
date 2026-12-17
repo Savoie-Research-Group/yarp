@@ -8,7 +8,46 @@ from yarp.yarpecule.yarpecule import yarpecule
 from yarp.yarpecule.input_parsers import load_reaction_from_xyz_file, load_reactions_from_xyz_directory, load_reactions_from_smiles_file
 from yarp.reaction.reaction import reaction
 from yarp.reaction.enum import enumerate_products
-from yarp.reaction.filters import filter_enum_candidates, filter_enum_products
+from yarp.reaction.filters import filter_enum_candidates, filter_enum_products, separate_molecules
+
+
+def root_reactants(rxns, separate_prods=False):
+    """
+    Map each reactant and product (and, with separate_prods, each product fragment) of
+    `rxns` to the root reactant it descends from.
+
+    The relative formal charge post-filter measures from this root, so the allowed
+    charge does not grow by `formal_charge_relative` at every depth.
+
+    `rxns` is read in order, as YARP writes it (each depth after the one it was
+    enumerated from). A reaction whose reactant has not been seen yet starts a new
+    root (itself); its products and fragments inherit that reactant's root. A
+    species first reached from one root keeps that root, so cycles (A -> B, then
+    B -> A) cannot make a product its own ancestor. If a parent comes after its
+    child in `rxns`, the child measures from its parent instead, the less strict
+    choice. With separate_prods, a fragment's root is the whole root reactant, so the
+    bound is looser for a fragment than for the molecule it came from.
+
+    Parameters:
+    -----------
+    rxns : dict of reaction objects
+
+    separate_prods : bool
+        Also map the separated fragments of each product, as filter_enum_candidates does.
+
+    Returns:
+    --------
+    roots : dict
+        {yarpecule hash: root reactant yarpecule}
+    """
+    roots = dict()
+    for rxn in rxns.values():
+        reactant = rxn.reactant.graph
+        root = roots.setdefault(reactant.hash, reactant)
+        prod = rxn.product.graph
+        for p in [prod] + (separate_molecules(prod) if separate_prods else []):
+            roots.setdefault(p.hash, root)
+    return roots
 
 
 def generate_rxns(inp):
@@ -55,6 +94,7 @@ def generate_rxns(inp):
             clean_products = filter_enum_products(
                 raw_products, l_cutoff=inp.enum.post_enum_filters.lewis_score,
                 fc_cutoff=inp.enum.post_enum_filters.formal_charge, ring_filter=inp.enum.post_enum_filters.ring_filter,
+                fc_relative=inp.enum.post_enum_filters.formal_charge_relative, reactant=reactant,
                 verbose=verbose
             )
 
@@ -115,6 +155,11 @@ def generate_rxns(inp):
                 prop_filter=inp.enum.pre_enum_filters.property_filter,
                 netconfig=inp.enum.pre_enum_filters.product_blinders, verbose=verbose)
 
+            # The relative formal charge filter measures from each candidate's root reactant
+            roots = None
+            if inp.enum.post_enum_filters.formal_charge_relative is not None:
+                roots = root_reactants(og_rxns, separate_prods=inp.enum.pre_enum_filters.separate_prods)
+
             new_rxns = dict()
             for mol in candidates:
                 if verbose:
@@ -135,6 +180,8 @@ def generate_rxns(inp):
                 clean_products = filter_enum_products(
                     raw_products, l_cutoff=inp.enum.post_enum_filters.lewis_score,
                     fc_cutoff=inp.enum.post_enum_filters.formal_charge, ring_filter=inp.enum.post_enum_filters.ring_filter,
+                    fc_relative=inp.enum.post_enum_filters.formal_charge_relative,
+                    reactant=roots.get(mol.hash, mol) if roots is not None else None,
                     verbose=verbose
                 )
 

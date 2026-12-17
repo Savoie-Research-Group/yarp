@@ -280,6 +280,131 @@ class TestLonePairs:
         assert reaction(r, p).hash in {aligned_reaction_hash(r, _) for _ in products}
 
 
+# Dimethyl sulfide + H2O2 -> dimethyl sulfoxide + water. The thioether S is a neutral octet atom, so by
+# default it never donates its lone pair and bnfn cannot form the S-O bond (methionine oxidation).
+DMS_H2O2 = "CSC.OO"           # atoms: C0 S1 C2 O3 O4, then H; atom maps equal indices
+DMSO_WATER = "CS(=O)C.O"
+DMS_H2O2_TWO_WATERS = "CSC.OO.O.O"  # C0 S1 C2 O3 O4 O5 O6, H7-H12 on C, H13 on O3, H14 on O4, H15-H16 on O5, H17-H18 on O6
+# S1-O3 forms and O3-O4 breaks while O3's proton is passed along two waters to O4 (break 4, form 4)
+TWO_WATER_RELAY = [(3, 4, 0), (3, 13, 0), (5, 15, 0), (6, 17, 0), (1, 3, 1), (13, 5, 1), (15, 6, 1), (17, 4, 1)]
+
+
+def edited_adj(y, edits):
+    adj = np.array(y.adj_mat).copy()
+    for i, j, order in edits:
+        adj[i][j] = adj[j][i] = order
+    return adj
+
+
+class TestLonePairOptions:
+    """bnfn(lone_pair_elements=..., lone_pair_atoms=...) admit chosen neutral octet atoms as lone pair donors."""
+
+    def _adj(self, products):
+        return [p.adj_mat.astype(int).tobytes() for p in products]
+
+    @pytest.mark.parametrize("smi", ["CC=O", "O=CCCOO", DMS_H2O2, RGD1_LONE_PAIR[1][1]])
+    def test_empty_options_match_default(self, smi):
+        """Empty options (and an element the molecule lacks) give the default products, in the same order."""
+        r = yarpecule(smi, canon=False)
+        default = self._adj(bnfn(r, 2, hashes={r.hash}, verbose=False))
+        assert self._adj(bnfn(r, 2, hashes={r.hash}, verbose=False, lone_pair_elements=(), lone_pair_atoms=[])) == default
+        assert self._adj(bnfn(r, 2, hashes={r.hash}, verbose=False, lone_pair_elements=("P",))) == default
+
+    def test_thioether_oxidation_needs_sulfur_donor(self):
+        r = yarpecule(DMS_H2O2, canon=False)
+        target = yarpecule(DMSO_WATER).hash
+        assert target not in {p.hash for p in bnfn(r, 2, hashes={r.hash}, verbose=False)}
+        assert target in {p.hash for p in bnfn(r, 2, hashes={r.hash}, verbose=False, lone_pair_elements=("S",))}
+
+    @pytest.mark.parametrize("options", [{"lone_pair_elements": ("s",)}, {"lone_pair_elements": "S"},
+                                         {"lone_pair_atoms": [{1}]}], ids=["lower_case", "bare_string", "atom"])
+    def test_other_ways_to_admit_sulfur(self, options):
+        r = yarpecule(DMS_H2O2, canon=False)
+        assert yarpecule(DMSO_WATER).hash in {p.hash for p in bnfn(r, 2, hashes={r.hash}, verbose=False, **options)}
+
+    def test_admitting_sulfur_keeps_every_default_product(self):
+        r = yarpecule(DMS_H2O2, canon=False)
+        default = self._adj(bnfn(r, 2, hashes={r.hash}, verbose=False))
+        with_s = self._adj(bnfn(r, 2, hashes={r.hash}, verbose=False, lone_pair_elements=("S",)))
+        assert set(default) < set(with_s)
+
+    def test_admitted_atom_outside_react_does_not_donate(self):
+        r = yarpecule(DMS_H2O2, canon=False)
+        target = yarpecule(DMSO_WATER).hash
+        no_s = enumerate_products(r, 2, 2, react=[{0, 2, 3, 4, 11, 12}], lone_pair_elements=["S"])
+        with_s = enumerate_products(r, 2, 2, react=[{1, 3, 4, 11, 12}], lone_pair_elements=["S"])
+        assert target not in {p.hash for p in no_s}
+        assert target in {p.hash for p in with_s}
+
+    def test_two_water_relay_at_n4(self):
+        """The prepared Gly-Met-Gly-style step: S-O forms while the proton is relayed through two waters."""
+        r = yarpecule(DMS_H2O2_TWO_WATERS, canon=False)
+        relay = edited_adj(r, TWO_WATER_RELAY).astype(int).tobytes()
+        react = [{1, 3, 4, 5, 6, 13, 15, 17}]
+        assert relay not in self._adj(bnfn(r, 4, react=react, hashes={r.hash}, verbose=False))
+        assert relay in self._adj(bnfn(r, 4, react=react, hashes={r.hash}, verbose=False, lone_pair_elements=("S",)))
+
+    def test_exhaustive_with_sulfur_contains_sulfur_alone(self):
+        r = yarpecule(DMS_H2O2, canon=False)
+        alone = self._adj(bnfn(r, 2, hashes={r.hash}, verbose=False, lone_pair_elements=("S",)))
+        both = self._adj(bnfn(r, 2, hashes={r.hash}, verbose=False, lone_pair_elements=("S",), exhaustive=True))
+        assert set(alone) <= set(both)
+
+    def test_enumerate_products_passes_options(self):
+        r = yarpecule(DMS_H2O2, canon=False)
+        target = yarpecule(DMSO_WATER).hash
+        assert target not in {p.hash for p in enumerate_products(r, 2, 2)}
+        assert target in {p.hash for p in enumerate_products(r, 2, 2, lone_pair_elements=["S"])}
+        assert target in {p.hash for p in enumerate_products(r, 2, 2, lone_pair_atoms={1})}
+        assert target not in {p.hash for p in enumerate_products(r, 2, 2, lone_pair_atoms={999})}
+
+    @pytest.mark.parametrize("options", [{"lone_pair_elements": ["S"]}, {"lone_pair_atoms": {1}}])
+    def test_sequential_mode_rejects_options(self, options):
+        r = yarpecule(DMS_H2O2, canon=False)
+        with pytest.raises(ValueError, match="only available for concerted"):
+            enumerate_products(r, 2, 2, mode="sequential", **options)
+
+    def test_lone_pair_atoms_need_one_set_per_yarpecule(self):
+        r = yarpecule(DMS_H2O2, canon=False)
+        with pytest.raises(ValueError, match="one set of atom indices per yarpecule"):
+            list(bnfn(r, 2, verbose=False, lone_pair_atoms=[{1}, {3}]))
+
+    @pytest.mark.parametrize("flat", [{1}, [1]])
+    def test_flat_lone_pair_atoms_in_bnfn_are_rejected(self, flat):
+        r = yarpecule(DMS_H2O2, canon=False)
+        with pytest.raises(ValueError, match=r"one set of local atom indices per yarpecule, e\.g\. \[\{3\}\]"):
+            list(bnfn(r, 2, verbose=False, lone_pair_atoms=flat))
+
+    @pytest.mark.parametrize("elements", [("Sx",), "Q", ["S", "xx"]])
+    def test_unknown_element_is_rejected(self, elements):
+        r = yarpecule(DMS_H2O2, canon=False)
+        with pytest.raises(ValueError, match="Unknown element symbol"):
+            list(bnfn(r, 2, verbose=False, lone_pair_elements=elements))
+
+    def test_lone_pair_atoms_are_atom_maps_not_indices(self):
+        """S has atom map 9 at index 3; map 3 is a hydrogen (index 8). [9] admits S, [3] does not."""
+        r = yarpecule("[OH:4][OH:5].[CH3:7][S:9][CH3:8]", canon=False)
+        assert r.elements[3] == "s" and r.atom_info[3]["atom_map"] == 9
+        target = yarpecule(DMSO_WATER).hash
+        assert target in {p.hash for p in enumerate_products(r, 2, 2, lone_pair_atoms=[9])}
+        assert target not in {p.hash for p in enumerate_products(r, 2, 2, lone_pair_atoms=[3])}
+
+    def test_sequential_check_comes_before_the_react_early_return(self):
+        """No map in `react` is present, which would return [] early; the option error still comes first."""
+        r = yarpecule(DMS_H2O2, canon=False)
+        with pytest.raises(ValueError, match="only available for concerted"):
+            enumerate_products(r, 2, 2, react=[{999}], mode="sequential", lone_pair_elements=["S"])
+
+    def test_verbose_notes_ignored_lone_pair_atoms(self, capsys):
+        r = yarpecule(DMS_H2O2, canon=False)
+        enumerate_products(r, 1, 1, react=[{0, 1}], lone_pair_atoms={3, 999}, verbose=True)
+        out = capsys.readouterr().out
+        assert "lone_pair_atoms maps [999] are not in this candidate" in out
+        assert "lone_pair_atoms maps [3] are outside the reactive atoms" in out
+        enumerate_products(r, 1, 1, react=[{0, 1}], lone_pair_atoms={3, 999}, verbose=False)
+        assert "lone_pair_atoms" not in capsys.readouterr().out
+
+
 class TestConcertedOpenShell:
     def test_liec_b1f1_all(self):
         '''

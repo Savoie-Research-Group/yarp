@@ -48,6 +48,7 @@ def generate_rxns(inp):
             raw_products = enumerate_products(
                     r_yp=reactant, n_break=inp.enum.n_break, n_form=inp.enum.n_form,
                     react=inp.enum.react_atoms, mode=inp.enum.mode, exhaustive=inp.enum.exhaustive,
+                    lone_pair_elements=inp.enum.lone_pair_elements, lone_pair_atoms=inp.enum.lone_pair_atoms,
                     verbose=verbose
                 )
 
@@ -127,6 +128,7 @@ def generate_rxns(inp):
                 raw_products = enumerate_products(
                     r_yp=mol, n_break=inp.enum.n_break, n_form=inp.enum.n_form,
                     react=inp.enum.react_atoms, mode=inp.enum.mode, exhaustive=inp.enum.exhaustive,
+                    lone_pair_elements=inp.enum.lone_pair_elements, lone_pair_atoms=inp.enum.lone_pair_atoms,
                     verbose=verbose,
                 )
 

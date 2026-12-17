@@ -91,6 +91,9 @@ initialize:
     n_break: 2
     n_form: 2
     exhaustive: False         # concerted only: also enumerate off every kept Lewis structure, not just the one with the fewest formal charges (default = False)
+    lone_pair_elements: []    # concerted only: elements whose neutral octet atoms may donate a lone pair to a new bond, e.g. [S] for thioether oxidation (default = [])
+                              #   cost: admitting O or N for a whole element multiplies the products a lot (up to 28x on a 90-atom peptide model); prefer lone_pair_atoms for those
+    lone_pair_atoms: []       # concerted only: the same for individual atoms, by atom-map id (default = [])
 
 # PART 2: Characterization of reactions
 stages:

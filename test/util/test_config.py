@@ -195,3 +195,43 @@ class TestPairSelection:
         """top_n ignores the threshold, so a user who sets one has misconfigured the block."""
         with pytest.raises(ValueError, match="'pair_threshold' is only used with pair_selection 'intended'"):
             MULTI_TASK_CONFIGS["ts_guess"](pair_selection="top_n", pair_threshold=value)
+
+
+class TestEnumerationLonePairOptions:
+    """`lone_pair_elements` and `lone_pair_atoms` are lists, empty by default, and concerted only."""
+
+    def test_defaults_are_empty(self):
+        cfg = EnumerationConfig()
+        assert cfg.lone_pair_elements == [] and cfg.lone_pair_atoms == []
+
+    def test_lists_are_kept_for_concerted(self):
+        cfg = EnumerationConfig(mode="concerted", lone_pair_elements=["S"], lone_pair_atoms=[11])
+        assert cfg.lone_pair_elements == ["S"] and cfg.lone_pair_atoms == [11]
+
+    @pytest.mark.parametrize("value", ["S", [1], [None]])
+    def test_elements_not_a_list_of_symbols_are_rejected(self, value):
+        with pytest.raises(ValueError, match="list of element symbols to 'lone_pair_elements'"):
+            EnumerationConfig(lone_pair_elements=value)
+
+    @pytest.mark.parametrize("value", [11, ["11"], [True], [1.0]])
+    def test_atoms_not_a_list_of_ints_are_rejected(self, value):
+        with pytest.raises(ValueError, match="atom-map ids .* to 'lone_pair_atoms'"):
+            EnumerationConfig(lone_pair_atoms=value)
+
+    @pytest.mark.parametrize("option, value", [("lone_pair_elements", ["S"]), ("lone_pair_atoms", [11])])
+    def test_non_empty_is_rejected_for_sequential(self, option, value):
+        with pytest.raises(ValueError, match=f"'{option}' is only available for concerted"):
+            EnumerationConfig(mode="sequential", **{option: value})
+
+    def test_empty_yaml_key_reads_as_empty_list(self):
+        """`lone_pair_elements:` with no value is None in YAML."""
+        cfg = EnumerationConfig(lone_pair_elements=None, lone_pair_atoms=None)
+        assert cfg.lone_pair_elements == [] and cfg.lone_pair_atoms == []
+
+    @pytest.mark.parametrize("value", [["Sx"], ["S", "Q"]])
+    def test_unknown_element_is_rejected(self, value):
+        with pytest.raises(ValueError, match="Unknown element symbol"):
+            EnumerationConfig(lone_pair_elements=value)
+
+    def test_empty_is_accepted_for_sequential(self):
+        assert EnumerationConfig(mode="sequential", lone_pair_elements=[], lone_pair_atoms=[]).lone_pair_elements == []

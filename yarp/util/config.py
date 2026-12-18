@@ -1,6 +1,4 @@
 
-import math
-import numbers
 import os
 from datetime import datetime
 from dataclasses import dataclass, field
@@ -8,7 +6,6 @@ from typing import List, Optional, Dict
 from pathlib import Path
 
 from yarp.yarpecule.yarpecule import yarpecule
-from yarp.util.properties import el_to_an
 
 def is_valid_time_format(time_str):
     try:
@@ -167,13 +164,6 @@ class PostEnumFilters:
     lewis_score: float = 0.0
     formal_charge: float = 2.0
     ring_filter: bool = False
-    formal_charge_relative: Optional[float] = None  # keep products with sum|fc| <= root reactant's + this (inclusive); replaces formal_charge when set
-
-    def __post_init__(self):
-        value = self.formal_charge_relative
-        if value is not None and (isinstance(value, bool) or not isinstance(value, numbers.Real)
-                                  or not math.isfinite(value) or value < 0):
-            raise ValueError("Please provide a finite number >= 0 to 'formal_charge_relative' (or leave it out)")
 
 @dataclass
 class EnumerationConfig:
@@ -182,8 +172,6 @@ class EnumerationConfig:
     n_break: int = 2
     n_form: int = 2
     exhaustive: bool = False  # concerted only: enumerate off every kept BEM (see bnfn)
-    lone_pair_elements: List[str] = field(default_factory=list)  # concerted only: neutral octet lone pair donors by element (see bnfn)
-    lone_pair_atoms: List[int] = field(default_factory=list)  # concerted only: neutral octet lone pair donors by atom map (see bnfn)
     pre_enum_filters: PreEnumFilters = field(default_factory=PreEnumFilters)
     post_enum_filters: PostEnumFilters = field(default_factory=PostEnumFilters)
     react_atoms: List[set] = field(default_factory=list)
@@ -206,21 +194,6 @@ class EnumerationConfig:
             raise ValueError("Please provide a boolean value (true/false) to 'exhaustive'")
         if self.exhaustive and self.mode != "concerted":
             raise ValueError(f"'exhaustive' is only available for concerted enumeration, not '{self.mode}'! Set 'mode: concerted' or remove 'exhaustive'")
-        # An empty YAML key (`lone_pair_elements:`) reads as None; treat it as an empty list
-        if self.lone_pair_elements is None:
-            self.lone_pair_elements = []
-        if self.lone_pair_atoms is None:
-            self.lone_pair_atoms = []
-        if not isinstance(self.lone_pair_elements, list) or not all(isinstance(_, str) for _ in self.lone_pair_elements):
-            raise ValueError("Please provide a list of element symbols to 'lone_pair_elements', e.g. [S]")
-        unknown = [_ for _ in self.lone_pair_elements if _.lower() not in el_to_an]
-        if unknown:
-            raise ValueError(f"Unknown element symbol(s) in 'lone_pair_elements': {unknown}")
-        if not isinstance(self.lone_pair_atoms, list) or not all(isinstance(_, int) and not isinstance(_, bool) for _ in self.lone_pair_atoms):
-            raise ValueError("Please provide a list of atom-map ids (integers) to 'lone_pair_atoms'")
-        for option in ("lone_pair_elements", "lone_pair_atoms"):
-            if getattr(self, option) and self.mode != "concerted":
-                raise ValueError(f"'{option}' is only available for concerted enumeration, not '{self.mode}'! Set 'mode: concerted' or remove '{option}'")
         # TO-DO: Put in sanity checks related to reactive atoms!
 
         # User warnings

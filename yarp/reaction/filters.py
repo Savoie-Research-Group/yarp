@@ -1,5 +1,3 @@
-import math
-import numbers
 import numpy as np
 from yarp.yarpecule.distance_metrics import compute_min_distance
 
@@ -187,8 +185,7 @@ def apply_product_blinders(raw_candidates, target_yp,
         print(f"  + Selected {len(candidates)} out of {len(raw_candidates)} potential candidates")
     return candidates
 
-def filter_enum_products(raw_products, l_cutoff=0.0, fc_cutoff=2.0, ring_filter=False,verbose=False,
-                         fc_relative=None, reactant=None):
+def filter_enum_products(raw_products, l_cutoff=0.0, fc_cutoff=2.0, ring_filter=False,verbose=False):
     """
     Parameters:
     -----------
@@ -206,21 +203,6 @@ def filter_enum_products(raw_products, l_cutoff=0.0, fc_cutoff=2.0, ring_filter=
     ring_filter : bool (default = False)
         Filter out 3 and 4 member rings from enumerated products.
 
-    fc_relative : float or None (default = None)
-        When given (finite and >= 0), the formal charge test is relative to the
-        reactant instead of absolute: a product is kept if its total formal charge,
-        sum(abs(fc)), is at most the reactant's plus fc_relative, and fc_cutoff is
-        not used. The test is inclusive (<=), unlike the absolute test (<): YARP
-        draws a sulfoxide as S+ O- (sum 2), so with "<" a sulfoxide made from a
-        neutral thioether would need fc_relative > 2 rather than 2. This keeps
-        products of reactants that already carry charges (zwitterions, salt
-        bridges) that the absolute cutoff would remove. None keeps the absolute test.
-
-    reactant : yarpecule object (default = None)
-        The reactant to measure from. Required with fc_relative. generate_rxns
-        passes the root reactant of the network, not the previous depth's product,
-        so the allowed charge does not grow by fc_relative at every depth.
-
     Returns:
     --------
     clean : list of yarpecule objects
@@ -233,20 +215,9 @@ def filter_enum_products(raw_products, l_cutoff=0.0, fc_cutoff=2.0, ring_filter=
     clean = [_ for _ in raw_products if _.bond_mat_scores[0] <= l_cutoff]
 
     # Filter out garbage potential products according to formal charge
-    if fc_relative is None:
-        if verbose:
-            print(f"   + Applying formal charge cutoff of {fc_cutoff}")
-        clean = [_ for _ in clean if sum(np.abs(_.fc)) < fc_cutoff]
-    else:
-        if reactant is None:
-            raise ValueError("filter_enum_products needs the reactant to apply a relative formal charge cutoff")
-        if isinstance(fc_relative, bool) or not isinstance(fc_relative, numbers.Real) \
-                or not math.isfinite(fc_relative) or fc_relative < 0:
-            raise ValueError(f"'fc_relative' must be a finite number >= 0, not {fc_relative!r}")
-        fc_max = sum(np.abs(reactant.fc)) + fc_relative
-        if verbose:
-            print(f"   + Applying relative formal charge cutoff: at most the reactant's plus {fc_relative} ({fc_max})")
-        clean = [_ for _ in clean if sum(np.abs(_.fc)) <= fc_max]
+    if verbose:
+        print(f"   + Applying formal charge cutoff of {fc_cutoff}")
+    clean = [_ for _ in clean if sum(np.abs(_.fc)) < fc_cutoff]
 
     # Filter out 3 and 4 member rings from potential products
     if ring_filter:

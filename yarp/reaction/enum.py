@@ -3,7 +3,7 @@ This module contains functions and classes used to perform reaction/product enum
 """
 
 import numpy as np
-from yarp.util.properties import el_valence, el_to_an
+from yarp.util.properties import el_valence
 from copy import copy
 from itertools import combinations, product as iproduct
 from numpy import vstack
@@ -20,14 +20,12 @@ from yarp.reaction.enum_support import (
     return_bondtypes,
     unique_set_partition_generator,
     add_bonds,
-    atom_map_to_local_index,
     _reactive_maps_from_react,
     _resolve_reactive_atoms_for_candidate
 )
 
 
-def enumerate_products(r_yp, n_break, n_form, react=[], mode="concerted", exhaustive=False, verbose=False, debug=False,
-                       lone_pair_elements=(), lone_pair_atoms=()):
+def enumerate_products(r_yp, n_break, n_form, react=[], mode="concerted", exhaustive=False, verbose=False, debug=False):
     """
     Master wrapper function for all enumeration routines
 
@@ -58,34 +56,12 @@ def enumerate_products(r_yp, n_break, n_form, react=[], mode="concerted", exhaus
         Concerted mode only: enumerate off every kept bond-electron matrix of
         r_yp instead of only the one with the fewest formal charges (see bnfn).
 
-    lone_pair_elements : iterable of str (default = ())
-        Concerted mode only. Element symbols (e.g. ("S",)) whose neutral, octet
-        atoms with a lone pair may also donate it to form a new bond (see bnfn).
-        Empty keeps the default, where only charged or non-octet atoms donate.
-        Cost: every admitted atom in `react` adds a donor pass. Admitting O or N
-        for a whole element multiplies the products a lot (up to 28x on a 90-atom
-        peptide model); prefer `lone_pair_atoms` for those.
-
-    lone_pair_atoms : set of int (default = ())
-        Concerted mode only. Atom-map ids, the same convention as `react`, of
-        atoms that may donate a lone pair even when neutral and octet (see bnfn).
-        Maps missing from r_yp, or outside `react`, are ignored (with a note when
-        verbose). Empty keeps the default.
-
-    Note: with the default post-enumeration filter (sum |formal charge| < 2) a
-    thioether's sulfoxide product (S+ O-, sum 2) is still dropped; see
-    filter_enum_products' `fc_relative`.
-
     Returns:
     --------
     products : list of yarpecule objects
         Enumerated products! No duplicate products should be included,
         as duplicates are filtered out based on the yarpecule hash.
     """
-    lone_pair_maps = _reactive_maps_from_react(lone_pair_atoms)
-    if (lone_pair_elements or lone_pair_maps) and mode != "concerted":
-        raise ValueError("'lone_pair_elements' and 'lone_pair_atoms' are only available for concerted enumeration")
-
     if verbose:
         print(f"  * Product enumeration with break {n_break}, form {n_form} "
             f"will be performed in {mode} mode.")
@@ -107,18 +83,6 @@ def enumerate_products(r_yp, n_break, n_form, react=[], mode="concerted", exhaus
             print(msg)
     else:
         local_react = []
-
-    local_lone_pair_atoms = []
-    if lone_pair_maps:
-        by_map = atom_map_to_local_index(r_yp)
-        local_lone_pair_atoms = [set(by_map[_] for _ in lone_pair_maps if _ in by_map)]
-        if verbose:
-            missing = sorted(_ for _ in lone_pair_maps if _ not in by_map)
-            outside = sorted(_ for _ in lone_pair_maps if _ in by_map and local_react and by_map[_] not in local_react[0])
-            if missing:
-                print(f"   + Note: lone_pair_atoms maps {missing} are not in this candidate and are ignored")
-            if outside:
-                print(f"   + Note: lone_pair_atoms maps {outside} are outside the reactive atoms and are ignored")
 
     if mode == "sequential":
         if verbose:
@@ -146,8 +110,7 @@ def enumerate_products(r_yp, n_break, n_form, react=[], mode="concerted", exhaus
 
     elif mode == "concerted":
         products = list(bnfn(r_yp, n=n_break, hashes={r_yp.hash}, react=local_react, verbose=verbose, debug=debug,
-                             exhaustive=exhaustive, lone_pair_elements=lone_pair_elements,
-                             lone_pair_atoms=local_lone_pair_atoms))
+                             exhaustive=exhaustive))
         if verbose:
             print(f"   + Enumerated {len(products)} products")
 
@@ -545,24 +508,7 @@ def break_bonds(yarpecules,n=1,react=[],hashes=None,break_higher_order=False,rem
                     yield tmp
 
 
-def _lone_pair_element_set(lone_pair_elements):
-    """
-    Lower-case set of the element symbols admitted as lone pair donors (see bnfn).
-    A bare string is one symbol. An unknown symbol raises ValueError.
-    """
-    if lone_pair_elements is None:
-        return set()
-    if isinstance(lone_pair_elements, str):
-        lone_pair_elements = [lone_pair_elements]
-    elements = {str(_).lower() for _ in lone_pair_elements}
-    unknown = sorted(_ for _ in elements if _ not in el_to_an)
-    if unknown:
-        raise ValueError(f"Unknown element symbol(s) in 'lone_pair_elements': {unknown}")
-    return elements
-
-
-def bnfn(yarpecules, n, react=[], hashes=None, hash_filter=False, lower_score=False, keep_symmetric=True, verbose=True, debug=False, exhaustive=False,
-         lone_pair_elements=(), lone_pair_atoms=()):
+def bnfn(yarpecules, n, react=[], hashes=None, hash_filter=False, lower_score=False, keep_symmetric=True, verbose=True, debug=False, exhaustive=False):
     """
     This function provides a shortcut for enumerating "break n form n" products without generating intermediate 
     zwitterionic/dangling bond species
@@ -606,23 +552,10 @@ def bnfn(yarpecules, n, react=[], hashes=None, hash_filter=False, lower_score=Fa
                 which can yield products that the default misses (and more redundant products). The radical sites are
                 those of the first bond-electron matrix in both cases.
 
-    lone_pair_elements: iterable of str, default=()
-                Element symbols (any case, e.g. ("S",)) whose neutral octet atoms with a lone pair also donate (see
-                "Lone pairs" below). For example ("S",) lets a thioether S form the S-O bond of a sulfoxide with H2O2.
-                Empty keeps the default. An unknown symbol raises ValueError. Cost: admitting O or N for a whole
-                element multiplies the products a lot on large molecules (up to 28x on a 90-atom peptide model);
-                prefer `lone_pair_atoms` for those.
-
-    lone_pair_atoms: list of sets, default=()
-                Like `react`: one set of local atom indices per yarpecule, e.g. [{3}] (not atom maps; enumerate_products
-                takes maps). Atoms in it also donate when they are neutral octet atoms with a lone pair (see "Lone
-                pairs" below). Atoms outside `react` are ignored. Empty keeps the default.
-
     Lone pairs: after the plain pass on a bond-electron matrix, the pass is repeated once per atom with a lone pair
     on that matrix (diagonal >= 2, not a radical, in `react`) that also has a formal charge or isn't an octet
     (e.g., carbenes, anions), with that atom added to the reactive atoms as if it were a radical. Neutral octet atoms
-    (e.g., amine N, ether O, a C-I iodine) don't donate, which keeps the enumeration cost down, unless their element is
-    in `lone_pair_elements` or their index is in `lone_pair_atoms`. A lone pair pass skips any
+    (e.g., amine N, ether O, a C-I iodine) don't donate, which keeps the enumeration cost down. A lone pair pass skips any
     product whose adjacency matrix was already built for the same yarpecule (by any pass), so it never yields
     an identical copy of an earlier product.
 
@@ -649,14 +582,6 @@ def bnfn(yarpecules, n, react=[], hashes=None, hash_filter=False, lower_score=Fa
     if hashes is None:
         hashes = set([])
 
-    # Neutral octet atoms the caller admits as lone pair donors (none by default)
-    lone_pair_elements = _lone_pair_element_set(lone_pair_elements)
-    if lone_pair_atoms and not all(isinstance(_, (set, frozenset, list, tuple)) for _ in lone_pair_atoms):
-        raise ValueError("bnfn takes 'lone_pair_atoms' as one set of local atom indices per yarpecule, e.g. [{3}]; "
-                         "enumerate_products takes a flat set of atom maps")
-    if lone_pair_atoms and len(lone_pair_atoms) != len(yarpecules):
-        raise ValueError("'lone_pair_atoms' needs one set of atom indices per yarpecule")
-
     # Perform all bond breaks over relevant atoms
     for count_y, y in enumerate(yarpecules):
 
@@ -666,7 +591,6 @@ def bnfn(yarpecules, n, react=[], hashes=None, hash_filter=False, lower_score=Fa
         fc_ind = fc_ind.index(min(fc_ind))
         radicals = list(return_radicals(y))
         seen_adj = set()
-        extra_donors = lone_pair_atoms[count_y] if lone_pair_atoms else set()
 
         # Exhaustive mode breaks and forms bonds on every kept bond mat instead of only fc_ind.
         # All bond mats share the radical sites above (those of bond_mats[0]).
@@ -681,16 +605,14 @@ def bnfn(yarpecules, n, react=[], hashes=None, hash_filter=False, lower_score=Fa
                 _[0] in react[count_y] and _[1] in react[count_y])]
 
             # Atoms with a lone pair on this bond mat can donate it to form a bond (e.g., carbenes, anions) if they
-            # carry a formal charge or don't have an octet (lone electrons + 2 x bond orders != 8, hydrogens excepted),
-            # or if the caller admits them (lone_pair_elements, lone_pair_atoms).
+            # carry a formal charge or don't have an octet (lone electrons + 2 x bond orders != 8, hydrogens excepted).
             # Each one in turn joins the reactive atoms as if it were a radical; None is the plain bnfn pass.
             bmat = y.lewis.bond_mats[b_ind]
             formals = return_formals(bmat, y.elements)
             octet = [bmat[i][i] + 2 * (sum(bmat[i]) - bmat[i][i]) for i in range(len(bmat))]
             lone_pairs = [i for i in sorted(react[count_y])
                           if bmat[i][i] >= 2 and i not in radicals
-                          and (formals[i] != 0 or (y.elements[i].lower() != 'h' and octet[i] != 8)
-                               or y.elements[i].lower() in lone_pair_elements or i in extra_donors)]
+                          and (formals[i] != 0 or (y.elements[i].lower() != 'h' and octet[i] != 8))]
 
             # Loop over combinations of bonds to break (m bonds at a time), first without and then with each lone pair
             for donor, b in iproduct([None] + lone_pairs, list(combinations(list(range(len(bonds))), n))):

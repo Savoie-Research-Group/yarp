@@ -44,25 +44,6 @@ class TestEnumHappyPath:
         cfg["initialize"]["enumeration"]["exhaustive"] = True
         assert InputParser(cfg).enum.exhaustive is True
 
-    def test_lone_pair_options_are_read(self, enum_full_options):
-        cfg = copy.deepcopy(enum_full_options)
-        cfg["initialize"]["enumeration"]["lone_pair_elements"] = ["S"]
-        cfg["initialize"]["enumeration"]["lone_pair_atoms"] = [11]
-        enum = InputParser(cfg).enum
-        assert enum.lone_pair_elements == ["S"] and enum.lone_pair_atoms == [11]
-
-    def test_empty_lone_pair_keys_read_as_empty(self, enum_full_options):
-        cfg = copy.deepcopy(enum_full_options)
-        cfg["initialize"]["enumeration"]["lone_pair_elements"] = None  # `lone_pair_elements:` in YAML
-        cfg["initialize"]["enumeration"]["lone_pair_atoms"] = None
-        enum = InputParser(cfg).enum
-        assert enum.lone_pair_elements == [] and enum.lone_pair_atoms == []
-
-    def test_formal_charge_relative_is_read(self, enum_full_options):
-        cfg = copy.deepcopy(enum_full_options)
-        cfg["initialize"]["enumeration"]["post_enum_filters"]["formal_charge_relative"] = 2
-        assert InputParser(cfg).enum.post_enum_filters.formal_charge_relative == 2
-
 
 def _block(cfg, path):
     """Walk a dotted block path (e.g. 'initialize.job_manager') down to its dict."""

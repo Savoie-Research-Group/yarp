@@ -91,14 +91,6 @@ initialize:
     n_break: 2
     n_form: 2
     exhaustive: False         # concerted only: also enumerate off every kept Lewis structure, not just the one with the fewest formal charges (default = False)
-    lone_pair_elements: []    # concerted only: elements whose neutral octet atoms may donate a lone pair to a new bond, e.g. [S] for thioether oxidation (default = [])
-                              #   cost: admitting O or N for a whole element multiplies the products a lot (up to 28x on a 90-atom peptide model); prefer lone_pair_atoms for those
-    lone_pair_atoms: []       # concerted only: the same for individual atoms, by atom-map id (default = [])
-    post_enum_filters:
-      formal_charge: 2.0        # keep products whose total |formal charge| is below this, strictly (default = 2.0)
-      formal_charge_relative:   # if set, instead keep products whose total |formal charge| is at most (inclusive) the root reactant's plus this (default = unset)
-                                #   inclusive because YARP draws a sulfoxide as S+ O- (sum 2): with 2, a sulfoxide from a neutral thioether passes
-                                #   use with lone_pair_elements: [S]; the default formal_charge: 2.0 drops that sulfoxide
 
 # PART 2: Characterization of reactions
 stages:

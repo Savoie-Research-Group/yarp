@@ -15,6 +15,13 @@ PYSIS_XTB_IMAGE = "erm42/yarp:pysis_xtb"
 PYSIS_GXTB_IMAGE = "erm42/yarp_gxtb:v1"
 PYSIS_IMAGES = {"xtb": PYSIS_XTB_IMAGE, "gxtb": PYSIS_GXTB_IMAGE}
 
+# xtb SCC accuracy (--acc) used when a task block leaves `acc` unset. g-xTB's
+# numerical Hessian (xtb --hess) is only right at a tight SCC: at pysisyphus'
+# default 1.0 its soft and TS modes were off from finite differences of
+# gradients by a median 44 cm^-1 (max 77) per structure; at 0.01 by 2 (max 22),
+# for ~4% more time per Hessian. GFN2 keeps xtb's 1.0 (None: not written).
+PYSIS_DEFAULT_ACC = {"xtb": None, "gxtb": 0.01}
+
 
 def pysis_image(lot):
     """Container image for a Pysisyphus task run at level of theory `lot`."""
@@ -33,8 +40,9 @@ def pysis_xtb_calc_lines(lot, config):
     written only for g-xTB, so `lot: xtb` input stays valid for stock pysisyphus,
     which does not know the keyword.
 
-    `acc` (xtb's --acc) is written only when the task block sets it; unset,
-    pysisyphus uses its default, 1.0.
+    `acc` (xtb's --acc) is the task block's value, else PYSIS_DEFAULT_ACC for
+    the level of theory: 0.01 for g-xTB; nothing for GFN2, where pysisyphus
+    then uses its default, 1.0.
     """
     key = lot.lower()
     if key not in PYSIS_IMAGES:
@@ -50,6 +58,7 @@ def pysis_xtb_calc_lines(lot, config):
     ]
     if key == "gxtb":
         lines.append(" gxtb: True\n")
-    if config.acc is not None:
-        lines.append(f" acc: {config.acc}\n")
+    acc = config.acc if config.acc is not None else PYSIS_DEFAULT_ACC[key]
+    if acc is not None:
+        lines.append(f" acc: {acc}\n")
     return lines

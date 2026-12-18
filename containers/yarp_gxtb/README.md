@@ -26,6 +26,11 @@ use it. YARP pulls `erm42/yarp_gxtb:v1` the first time it is needed, with
 `docker pull` or, on HPC, `apptainer pull` into `job_manager.sif_location`.
 If the image is already present locally, YARP uses it and does not pull.
 
+g-xTB tasks run xtb at SCC accuracy `--acc 0.01` by default, because g-xTB's
+numerical Hessian (frequencies, TS validity) is only accurate at a tight SCC.
+Set `acc:` in a Pysisyphus task block to change it (0.0001–1000, lower is
+tighter). `lot: xtb` (GFN2) tasks keep xtb's default, 1.0.
+
 An example input that runs the whole characterization pipeline at g-xTB:
 
 ```yaml

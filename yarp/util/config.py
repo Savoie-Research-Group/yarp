@@ -366,8 +366,8 @@ class TSGuessConfig:
     """Holds settings specific to generating transition state guesses via GSM"""
     software: str = None
     gsm_lot: str = None
-    # xtb SCC accuracy (--acc; lower is tighter), Pysisyphus only. Unset, the
-    # calc block leaves it out (pysis_xtb_calc_lines) and pysisyphus uses 1.0.
+    # xtb SCC accuracy (--acc; lower is tighter), Pysisyphus only. Unset: 0.01
+    # for g-xTB, xtb's 1.0 for GFN2 (PYSIS_DEFAULT_ACC in reaction/external/pysis.py).
     acc: Optional[float] = None
     charge: int = None
     multiplicity: int = None
@@ -453,8 +453,8 @@ class PreOptConfig:
     """
     software: str = "pysisyphus"
     lot: str = "xtb"
-    # xtb SCC accuracy (--acc; lower is tighter), Pysisyphus only. Unset, the
-    # calc block leaves it out (pysis_xtb_calc_lines) and pysisyphus uses 1.0.
+    # xtb SCC accuracy (--acc; lower is tighter), Pysisyphus only. Unset: 0.01
+    # for g-xTB, xtb's 1.0 for GFN2 (PYSIS_DEFAULT_ACC in reaction/external/pysis.py).
     acc: Optional[float] = None
     charge: int = 0
     multiplicity: int = 1
@@ -502,8 +502,8 @@ class RPOptConfig:
     """Holds settings specific to optimizing reactant/product conformers"""
     software: str = None
     lot: str = None
-    # xtb SCC accuracy (--acc; lower is tighter), Pysisyphus only. Unset, the
-    # calc block leaves it out (pysis_xtb_calc_lines) and pysisyphus uses 1.0.
+    # xtb SCC accuracy (--acc; lower is tighter), Pysisyphus only. Unset: 0.01
+    # for g-xTB, xtb's 1.0 for GFN2 (PYSIS_DEFAULT_ACC in reaction/external/pysis.py).
     acc: Optional[float] = None
     charge: int = None
     multiplicity: int = None
@@ -558,8 +558,8 @@ class TSOptConfig:
     """Holds settings specific to optimizing transition state conformers"""
     software: str = None
     lot: str = None
-    # xtb SCC accuracy (--acc; lower is tighter), Pysisyphus only. Unset, the
-    # calc block leaves it out (pysis_xtb_calc_lines) and pysisyphus uses 1.0.
+    # xtb SCC accuracy (--acc; lower is tighter), Pysisyphus only. Unset: 0.01
+    # for g-xTB, xtb's 1.0 for GFN2 (PYSIS_DEFAULT_ACC in reaction/external/pysis.py).
     acc: Optional[float] = None
     charge: int = None
     multiplicity: int = None
@@ -619,8 +619,8 @@ class IRCValConfig:
     """Holds settings specific to validating transition states with IRC"""
     software: str = None
     lot: str = None
-    # xtb SCC accuracy (--acc; lower is tighter), Pysisyphus only. Unset, the
-    # calc block leaves it out (pysis_xtb_calc_lines) and pysisyphus uses 1.0.
+    # xtb SCC accuracy (--acc; lower is tighter), Pysisyphus only. Unset: 0.01
+    # for g-xTB, xtb's 1.0 for GFN2 (PYSIS_DEFAULT_ACC in reaction/external/pysis.py).
     acc: Optional[float] = None
     charge: int = None
     multiplicity: int = None

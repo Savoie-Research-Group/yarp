@@ -50,11 +50,11 @@ class TestPysisLevelOfTheory:
             pysis_xtb_calc_lines("orca", self.CONFIG)
 
 
-@pytest.mark.parametrize("lot", ["xtb", "gxtb"])
 class TestPysisAcc:
     """
     A task block's `acc` reaches the calc block as pysisyphus' XTB `acc`
-    (xtb --acc). Unset, nothing is written and pysisyphus keeps its 1.0.
+    (xtb --acc). Unset, g-xTB gets 0.01, its accurate-Hessian setting; GFN2
+    gets nothing, so pysisyphus keeps xtb's 1.0.
     """
 
     @staticmethod
@@ -62,8 +62,14 @@ class TestPysisAcc:
         config = TSOptConfig(software="pysisyphus", lot=lot, charge=0, multiplicity=1, **cfg)
         return "".join(pysis_xtb_calc_lines(lot, config))
 
-    def test_unset_acc_is_left_out(self, lot):
-        assert "acc" not in self.block(lot)
+    def test_unset_gxtb_defaults_to_0_01(self):
+        assert " acc: 0.01\n" in self.block("gxtb")
 
+    def test_unset_xtb_is_left_out(self):
+        assert "acc" not in self.block("xtb")
+
+    @pytest.mark.parametrize("lot", ["xtb", "gxtb"])
     def test_set_acc_is_written(self, lot):
-        assert " acc: 0.01\n" in self.block(lot, acc=0.01)
+        block = self.block(lot, acc=0.5)
+        assert " acc: 0.5\n" in block
+        assert block.count("acc:") == 1

@@ -194,7 +194,8 @@ class IRCValTask(AsyncYarpCalculator):
         self.rxn.outcome_label[key] = outcome
         self.rxn.barrier[key] = f_barrier
         self.rxn.reverse_barrier[key] = b_barrier
-        self.rxn.dg_rxn[key] = None if f_barrier is None else b_barrier - f_barrier
+        # dG(R -> P) = G(P) - G(R) = forward barrier - reverse barrier.
+        self.rxn.dg_rxn[key] = None if f_barrier is None else f_barrier - b_barrier
 
 
 class PysisyphusIRCValCalculator(IRCValTask):

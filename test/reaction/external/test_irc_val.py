@@ -290,7 +290,8 @@ class TestPerTSResults:
         assert rxn.outcome_label["xtb_pysisyphus"] == "inverse_intended"
         assert rxn.barrier["xtb_pysisyphus"] == kcal(15.0)
         assert rxn.reverse_barrier["xtb_pysisyphus"] == kcal(20.0)
-        assert rxn.dg_rxn["xtb_pysisyphus"] == kcal(5.0)
+        # dG(R -> P) = forward - reverse = 15 - 20: the product lies 5 below the reactant.
+        assert rxn.dg_rxn["xtb_pysisyphus"] == kcal(-5.0)
 
     def test_summary_is_none_without_an_intended_ts(self, tmp_path):
         rxn, _ = self._run(tmp_path, {1: "unintended", 2: "unintended"})

@@ -32,6 +32,9 @@ def pysis_xtb_calc_lines(lot, config):
     pysisyphus in the yarp_gxtb image) selects --gxtb instead of --gfn 2. It is
     written only for g-xTB, so `lot: xtb` input stays valid for stock pysisyphus,
     which does not know the keyword.
+
+    `acc` (xtb's --acc) is written only when the task block sets it; unset,
+    pysisyphus uses its default, 1.0.
     """
     key = lot.lower()
     if key not in PYSIS_IMAGES:
@@ -47,4 +50,6 @@ def pysis_xtb_calc_lines(lot, config):
     ]
     if key == "gxtb":
         lines.append(" gxtb: True\n")
+    if config.acc is not None:
+        lines.append(f" acc: {config.acc}\n")
     return lines

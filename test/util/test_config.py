@@ -140,6 +140,45 @@ class TestMinImagFreq:
         with pytest.raises(ValueError, match=f"positive number .* to {block}: 'min_imag_freq'"):
             TASK_CONFIGS[block](min_imag_freq=value)
 
+
+# Every Pysisyphus-capable task block, built for Pysisyphus with its required keys.
+PYSIS_CONFIGS = {
+    "pre_opt": partial(PreOptConfig),
+    "ts_guess": partial(TSGuessConfig, software="pysisyphus", gsm_lot="xtb", charge=0, multiplicity=1),
+    "rp_opt": partial(RPOptConfig, software="pysisyphus", lot="xtb", charge=0, multiplicity=1),
+    "ts_opt": partial(TSOptConfig, software="pysisyphus", lot="xtb", charge=0, multiplicity=1),
+    "irc_val": partial(IRCValConfig, software="pysisyphus", lot="xtb", charge=0, multiplicity=1),
+}
+
+
+@pytest.mark.parametrize("block", PYSIS_CONFIGS)
+class TestXtbAcc:
+    """`acc` is xtb's --acc: unset by default, and limited to xtb's 0.0001-1000."""
+
+    def test_defaults_to_unset(self, block):
+        assert PYSIS_CONFIGS[block]().acc is None
+
+    @pytest.mark.parametrize("value", [0.01, 1, 1.0, 0.0001, 1000])
+    def test_number_in_range_is_kept(self, block, value):
+        assert PYSIS_CONFIGS[block](acc=value).acc == value
+
+    @pytest.mark.parametrize("value", [0, 0.00001, 2000, -1.0, "0.01", True])
+    def test_out_of_range_or_non_number_is_rejected(self, block, value):
+        with pytest.raises(ValueError, match=f"between 0.0001 and 1000 to {block}: 'acc'"):
+            PYSIS_CONFIGS[block](acc=value)
+
+
+@pytest.mark.parametrize("block", ["rp_opt", "ts_opt", "irc_val"])
+class TestXtbAccOrca:
+    """`acc` does nothing for ORCA, so setting it there is an error."""
+
+    def test_unset_is_accepted(self, block):
+        assert TASK_CONFIGS[block]().acc is None
+
+    def test_set_is_rejected(self, block):
+        with pytest.raises(ValueError, match=f"{block}: 'acc' .* only applies to software 'pysisyphus'"):
+            TASK_CONFIGS[block](acc=0.01)
+
 class TestEnumerationExhaustive:
     """`exhaustive` is a boolean, and only concerted enumeration accepts it."""
 

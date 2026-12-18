@@ -15,6 +15,21 @@ def is_valid_time_format(time_str):
     except ValueError:
         return False
 
+
+def check_xtb_acc(acc, software, block):
+    """
+    Check a task block's `acc`, xtb's SCC accuracy (--acc; lower is tighter).
+    Unset (None) is always fine. It applies only to Pysisyphus tasks, and xtb
+    silently resets values outside 0.0001-1000, so both are rejected here.
+    """
+    if acc is None:
+        return
+    if software != 'pysisyphus':
+        raise ValueError(f"{block}: 'acc' (xtb SCC accuracy) only applies to software 'pysisyphus'; "
+                         f"remove it for software '{software}'")
+    if isinstance(acc, bool) or not isinstance(acc, (int, float)) or not 1e-4 <= acc <= 1000:
+        raise ValueError(f"Please provide a number between 0.0001 and 1000 to {block}: 'acc'")
+
 # --- CONFIGURATION OBJECTS ---
 # These classes act as simple containers for user provided settings.
 @dataclass
@@ -351,6 +366,9 @@ class TSGuessConfig:
     """Holds settings specific to generating transition state guesses via GSM"""
     software: str = None
     gsm_lot: str = None
+    # xtb SCC accuracy (--acc; lower is tighter), Pysisyphus only. Unset, the
+    # calc block leaves it out (pysis_xtb_calc_lines) and pysisyphus uses 1.0.
+    acc: Optional[float] = None
     charge: int = None
     multiplicity: int = None
     n_conf: int = 1
@@ -385,6 +403,7 @@ class TSGuessConfig:
             raise ValueError(f"Invalid 'software' provided: '{self.software}' Currently, only option is 'pysisyphus'")
         if self.software == 'pysisyphus' and self.gsm_lot not in ['xtb', 'gxtb']:
             raise ValueError(f"Invalid 'lot' for Pysisyphus software! Valid options: 'xtb', 'gxtb'")
+        check_xtb_acc(self.acc, self.software, 'ts_guess')
 
         if self.bias_lot not in ['uff', 'Ghemical', 'MMFF94']:
             raise ValueError(f"Invalid force field selected for 'bias_lot': '{self.bias_lot}' Valid options are: 'uff', 'Ghemical', 'MMFF94'")
@@ -434,6 +453,9 @@ class PreOptConfig:
     """
     software: str = "pysisyphus"
     lot: str = "xtb"
+    # xtb SCC accuracy (--acc; lower is tighter), Pysisyphus only. Unset, the
+    # calc block leaves it out (pysis_xtb_calc_lines) and pysisyphus uses 1.0.
+    acc: Optional[float] = None
     charge: int = 0
     multiplicity: int = 1
     # 'rfo' cannot optimize a free diatomic -- a linear fragment gives a 7th
@@ -453,6 +475,7 @@ class PreOptConfig:
             raise ValueError(f"Invalid pre_opt.'software' provided: '{self.software}'; valid option: 'pysisyphus'")
         if self.software == 'pysisyphus' and self.lot not in ['xtb', 'gxtb']:
             raise ValueError(f"Invalid pre_opt.'lot' for Pysisyphus software! Valid options: 'xtb', 'gxtb'")
+        check_xtb_acc(self.acc, self.software, 'pre_opt')
         if self.opt_type not in ['lbfgs', 'rfo']:
             raise ValueError(f"Invalid pre_opt.'opt_type': '{self.opt_type}'. Valid options are 'lbfgs', 'rfo'")
         if self.bias_lot not in ['uff', 'Ghemical', 'MMFF94']:
@@ -479,6 +502,9 @@ class RPOptConfig:
     """Holds settings specific to optimizing reactant/product conformers"""
     software: str = None
     lot: str = None
+    # xtb SCC accuracy (--acc; lower is tighter), Pysisyphus only. Unset, the
+    # calc block leaves it out (pysis_xtb_calc_lines) and pysisyphus uses 1.0.
+    acc: Optional[float] = None
     charge: int = None
     multiplicity: int = None
     # Exact Hessian every N opt cycles. Unset, pysisyphus uses 3 and ORCA none:
@@ -506,6 +532,7 @@ class RPOptConfig:
             raise ValueError(f"Invalid rp_opt.'software' provided: '{self.software}'; valid options: 'pysisyphus', 'orca'")
         if self.software == 'pysisyphus' and self.lot not in ['xtb', 'gxtb']:
             raise ValueError(f"Invalid rp_opt.'lot' for Pysisyphus software! Valid options: 'xtb', 'gxtb'")
+        check_xtb_acc(self.acc, self.software, 'rp_opt')
         # ERM: To-do -> add a valid input check function for ORCA keyword block?
         if self.opt_type not in ['rfo', 'lbfgs']:
             raise ValueError(f"Invalid rp_opt.'opt_type': '{self.opt_type}'. Valid options are 'rfo', 'lbfgs'")
@@ -531,6 +558,9 @@ class TSOptConfig:
     """Holds settings specific to optimizing transition state conformers"""
     software: str = None
     lot: str = None
+    # xtb SCC accuracy (--acc; lower is tighter), Pysisyphus only. Unset, the
+    # calc block leaves it out (pysis_xtb_calc_lines) and pysisyphus uses 1.0.
+    acc: Optional[float] = None
     charge: int = None
     multiplicity: int = None
     hessian_recalc: int = 3
@@ -561,6 +591,7 @@ class TSOptConfig:
             raise ValueError(f"Invalid ts_opt.'software' provided: '{self.software}'; valid options: 'pysisyphus', 'orca'")
         if self.software == 'pysisyphus' and self.lot not in ['xtb', 'gxtb']:
             raise ValueError(f"Invalid ts_opt.'lot' for Pysisyphus software! Valid options: 'xtb', 'gxtb'")
+        check_xtb_acc(self.acc, self.software, 'ts_opt')
         # ERM: To-do -> add a valid input check function for ORCA keyword block?
         # ERM: To-do -> look up valid inputs for conv_thresh in xtb!
 
@@ -588,6 +619,9 @@ class IRCValConfig:
     """Holds settings specific to validating transition states with IRC"""
     software: str = None
     lot: str = None
+    # xtb SCC accuracy (--acc; lower is tighter), Pysisyphus only. Unset, the
+    # calc block leaves it out (pysis_xtb_calc_lines) and pysisyphus uses 1.0.
+    acc: Optional[float] = None
     charge: int = None
     multiplicity: int = None
     max_cycles: int = 300
@@ -622,6 +656,7 @@ class IRCValConfig:
             raise ValueError(f"Invalid irc_val.'software' provided: '{self.software}'; valid options: 'pysisyphus', 'orca'")
         if self.software == 'pysisyphus' and self.lot not in ['xtb', 'gxtb']:
             raise ValueError(f"Invalid irc_val.'lot' for Pysisyphus software! Valid options: 'xtb', 'gxtb'")
+        check_xtb_acc(self.acc, self.software, 'irc_val')
         # ERM: To-do -> add a valid input check function for ORCA keyword block?
         # ERM: To-do -> look up valid inputs for conv_thresh in xtb!
 

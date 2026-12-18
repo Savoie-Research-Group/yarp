@@ -149,7 +149,8 @@ class EgatMLPredict(MLPredictTask):
                     if f_barrier is None:
                         continue
 
-                    dg_rxn = barrier - f_barrier
+                    # dG(R -> P) = G(P) - G(R) = forward barrier - reverse barrier.
+                    dg_rxn = f_barrier - barrier
                     rxn.dg_rxn[self.config.model] = dg_rxn
 
         # Parse heat of reaction (forward only)

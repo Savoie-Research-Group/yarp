@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 import yarp as yp
 from yarp.reaction.enum import enumerate_products
@@ -159,3 +160,43 @@ class TestJointOptDeterminism:
                 assert np.array_equal(geometries[0], geo), (
                     f"rdkit_joint_opt was not reproducible for {smi} on attempt {attempt}"
                 )
+
+
+@pytest.fixture(scope="module")
+def inverting_case():
+    """
+    beta-D-glucopyranose patched onto the b2f2 product that breaks C0-C1 and
+    O9-H14 and forms C0-O9 and C1-H14: the unrestrained UFF patch inverts
+    C2, a centre whose four neighbours the reaction leaves alone.
+    """
+    from pathlib import Path
+    from types import SimpleNamespace
+    from yarp.reaction.conf_sampling.joint_opt import (
+        untouched_centres, inverted_centres, handedness_restraints)
+    xyz = Path(__file__).resolve().parents[1] / "molecules" / "glucose_bD_preopt_gxtb.xyz"
+    glucose = yp.yarpecule(str(xyz), canon=False)
+    target = glucose.adj_mat.copy()
+    for i, j, bonded in ((0, 1, 0), (9, 14, 0), (0, 9, 1), (1, 14, 1)):
+        target[i, j] = target[j, i] = bonded
+    product = next(p for p in enumerate_products(glucose, 2, 2, mode="concerted")
+                   if np.array_equal(p.adj_mat, target))
+    conf = SimpleNamespace(elements=glucose.elements, geo=np.array(glucose.geo))
+    held = untouched_centres(glucose.adj_mat, product.adj_mat)
+    return SimpleNamespace(conf=conf, product=product, held=held, inverted=inverted_centres,
+                           restraints=handedness_restraints(conf.geo, product.adj_mat, held))
+
+
+class TestJointOptRestraints:
+    """`torsion_restraints` in `rdkit_joint_opt`: what `joint_optimize` holds handedness with."""
+
+    def test_unrestrained_patch_inverts(self, inverting_case):
+        c = inverting_case
+        geo = rdkit_joint_opt(c.conf, c.product.bond_mats[0], c.product.adj_mat, lot="uff")
+        assert c.inverted(c.conf.geo, geo, c.product.adj_mat, c.held) == [2]
+
+    def test_restraints_hold_handedness(self, inverting_case):
+        c = inverting_case
+        geo = rdkit_joint_opt(c.conf, c.product.bond_mats[0], c.product.adj_mat, lot="uff",
+                              maxiter=1000, torsion_restraints=c.restraints)
+        assert c.inverted(c.conf.geo, geo, c.product.adj_mat, c.held) == []
+        assert table_generator(c.conf.elements, geo).tolist() == np.asarray(c.product.adj_mat).tolist()

@@ -166,7 +166,8 @@ class MinOptTask(AsyncYarpCalculator):
             raise CalculatorInputError(
                 "Product pre-optimization could not patch the relaxed reactant "
                 f"geometry onto the product bonding (bias_lot={self.config.bias_lot}). "
-                "Neither RDKit nor Open Babel reproduced the product connectivity."
+                "Neither RDKit nor Open Babel reproduced the product connectivity "
+                "with the handedness of its untouched tetrahedral centres kept."
             )
 
         matches, n_broken, n_formed = compare_adjacency(

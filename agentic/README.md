@@ -353,7 +353,7 @@ Things to tell a new agent at the start of a session (or keep in its memory file
 | Say what was measured and what was only read from code | `AGENTS.md`, "Evidence" |
 
 A Claude skill that drives this workflow from a plain-language request (plan, staged run with
-offered next steps, routine checks) is kept in a separate repository, `yarp-agentic-skill`.
+offered next steps, routine checks) is kept in a separate repository, `yarp-ent` (<https://github.com/ykliou37/yarp-ent>).
 
 Requests that worked well as written: "create a project for `<SMILES>` and run the xTB stage with
 three replicas", "prepare a DFT pilot of two reactions and start it", "why did these five reactions

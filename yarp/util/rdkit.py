@@ -230,7 +230,10 @@ def geom_from_rdmol(mol, conf_index=0):
 
     return geo
 
-def rdkit_joint_opt(source, target_bem, target_adj, lot="uff", maxiter=200):
+TORSION_RESTRAINT_K = 100.0   # force constant for `torsion_restraints`, in RDKit's units
+
+
+def rdkit_joint_opt(source, target_bem, target_adj, lot="uff", maxiter=200, torsion_restraints=None):
     '''
     Attempt to bias a geometry toward a target bond-electron matrix (BEM)
     using RDKit.
@@ -257,6 +260,13 @@ def rdkit_joint_opt(source, target_bem, target_adj, lot="uff", maxiter=200):
     maxiter : int
         Maximum number of optimization steps
 
+    torsion_restraints : list of (i, j, k, l, min_deg, max_deg), optional
+        Flat-bottom restraints on the dihedral i-j-k-l, which costs nothing
+        between min_deg and max_deg (absolute, in degrees). `joint_optimize`
+        uses them on improper dihedrals to hold the handedness of tetrahedral
+        centres, which neither UFF nor MMFF has a term for. With none given
+        the optimization is exactly the unrestrained one.
+
     Returns:
     --------
     opt_geom : nd array (N x 3) or None
@@ -267,10 +277,30 @@ def rdkit_joint_opt(source, target_bem, target_adj, lot="uff", maxiter=200):
         rdmol = yarpecule_to_rdmol(elements=source.elements, adj=target_adj,
                                     bond_orders=target_bem, geo=source.geo)
 
+        if not torsion_restraints:
+            if lot == "uff":
+                AllChem.UFFOptimizeMolecule(rdmol, maxIters=maxiter, ignoreInterfragInteractions=False)
+            elif lot == "mmff94":
+                AllChem.MMFFOptimizeMolecule(rdmol, maxIters=maxiter, ignoreInterfragInteractions=False)
+            return geom_from_rdmol(rdmol)
+
+        # Same force fields and settings as the *OptimizeMolecule calls above,
+        # plus the restraints.
         if lot == "uff":
-            AllChem.UFFOptimizeMolecule(rdmol, maxIters=maxiter, ignoreInterfragInteractions=False)
+            ff = AllChem.UFFGetMoleculeForceField(rdmol, ignoreInterfragInteractions=False)
+            add_restraint = ff.UFFAddTorsionConstraint
         elif lot == "mmff94":
-            AllChem.MMFFOptimizeMolecule(rdmol, maxIters=maxiter, ignoreInterfragInteractions=False)
+            props = AllChem.MMFFGetMoleculeProperties(rdmol)
+            if props is None:
+                raise ValueError("MMFF94 has no parameters for this molecule")
+            ff = AllChem.MMFFGetMoleculeForceField(rdmol, props, ignoreInterfragInteractions=False)
+            add_restraint = ff.MMFFAddTorsionConstraint
+        else:
+            return geom_from_rdmol(rdmol)
+        for i, j, k, l, lo, hi in torsion_restraints:
+            add_restraint(int(i), int(j), int(k), int(l), False, float(lo), float(hi), TORSION_RESTRAINT_K)
+        ff.Initialize()
+        ff.Minimize(maxIts=maxiter)
 
         return geom_from_rdmol(rdmol)
     except (ValueError, RuntimeError):

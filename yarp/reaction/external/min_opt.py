@@ -273,7 +273,7 @@ class PysisyphusMinOptCalculator(MinOptTask):
         with open(script_path, "w") as f:
             f.write("#!/bin/bash\n")
             self.write_scheduler_headers(f)
-            f.write(f"cd {self.scratch_dir}\n")
+            f.write(f"cd {self.script_work_dir()}\n")
             f.write(f"{full_command}\n")
 
         # Make the script executable (important for LocalJobManager)
@@ -443,7 +443,7 @@ class OrcaMinOptCalculator(MinOptTask):
         with open(script_path, "w") as f:
             f.write("#!/bin/bash\n")
             self.write_scheduler_headers(f)
-            f.write(f"cd {self.scratch_dir}\n")
+            f.write(f"cd {self.script_work_dir()}\n")
             f.write(f"{full_command}\n")
 
         # Make the script executable (important for LocalJobManager)

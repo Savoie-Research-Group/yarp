@@ -82,14 +82,18 @@ class PysisyphusTSOptCalculator(TSOptTask):
             f.write("echo 'Starting YARP serial TSOPT execution...'\n\n")
             
             for i in range(1, self._get_num_runs() + 1):
+                # Under HTCondor each run is its own job (see calc_base.write_run_split):
+                # a guess that needs hundreds of cycles then no longer holds up the others.
+                guard_open, guard_close = self.run_guard(i)
+                f.write(guard_open)
                 f.write(f"echo '--- Running TSOPT {i} ---'\n")
                 # The container mounts self.scratch_dir to /work
-                f.write(f"cd /work/tsopt_run{i}\n") 
+                f.write(f"cd {self.container_work_dir()}/tsopt_run{i}\n") 
                 
                 # Execute pysis within the specific folder, saving logs locally
                 log = self._log_prefix(f"tsopt_run{i}")
                 f.write(f"pysis tsopt_{i}_input.yaml > {log}tsopt_{i}.log 2> {log}tsopt_{i}.err\n")
-                f.write(f"echo '--- Finished TSOPT {i} ---'\n\n")
+                f.write(f"echo '--- Finished TSOPT {i} ---'\n{guard_close}\n")
                 
         # Make executable
         inner_script_path.chmod(0o755)
@@ -104,7 +108,8 @@ class PysisyphusTSOptCalculator(TSOptTask):
         with open(submit_script_path, "w") as f:
             f.write("#!/bin/bash\n")
             self.write_scheduler_headers(f)
-            f.write(f"{prefix} bash /work/run_pysis_inner.sh\n")
+            self.write_run_split(f, [f"tsopt_run{i}" for i in range(1, self._get_num_runs() + 1)])
+            f.write(f"{prefix} bash {self.container_work_dir()}/run_pysis_inner.sh{self.inner_script_args()}\n")
             
         submit_script_path.chmod(0o755)
         
@@ -285,15 +290,19 @@ class OrcaTSOptCalculator(TSOptTask):
             f.write("echo 'Starting YARP serial TSOPT execution...'\n\n")
             
             for i in range(1, self._get_num_runs() + 1):
+                # Under HTCondor each run is its own job (see calc_base.write_run_split):
+                # a guess that needs hundreds of cycles then no longer holds up the others.
+                guard_open, guard_close = self.run_guard(i)
+                f.write(guard_open)
                 f.write(f"echo '--- Running TSOPT {i} ---'\n")
                 # The container mounts self.scratch_dir to /work
-                f.write(f"cd /work/tsopt_run{i}\n") 
+                f.write(f"cd {self.container_work_dir()}/tsopt_run{i}\n") 
                 
                 # Execute orca within the specific folder, saving logs locally
                 f.write(f"orca=$(which orca)\n")
                 log = self._log_prefix(f"tsopt_run{i}")
                 f.write(f"$orca tsopt_{i}.inp > {log}tsopt_{i}.out 2> {log}tsopt_{i}.err\n")
-                f.write(f"echo '--- Finished TSOPT {i} ---'\n\n")
+                f.write(f"echo '--- Finished TSOPT {i} ---'\n{guard_close}\n")
                 
         # Make executable
         inner_script_path.chmod(0o755)
@@ -308,7 +317,8 @@ class OrcaTSOptCalculator(TSOptTask):
         with open(submit_script_path, "w") as f:
             f.write("#!/bin/bash\n")
             self.write_scheduler_headers(f)
-            f.write(f"{prefix} bash /work/run_orca_inner.sh\n")
+            self.write_run_split(f, [f"tsopt_run{i}" for i in range(1, self._get_num_runs() + 1)])
+            f.write(f"{prefix} bash {self.container_work_dir()}/run_orca_inner.sh{self.inner_script_args()}\n")
             
         submit_script_path.chmod(0o755)
         

@@ -1048,3 +1048,120 @@ class TestRestartSupport:
 
         assert seen == [43]
         assert shared.seed == 42
+
+
+def test_run_on_profile_routes_a_task_to_its_own_job_manager(tmp_path, mocker):
+    """
+    A task whose block has `run_on: osg` is built with that profile's settings
+    and polled through that profile's job manager; a task without `run_on`
+    keeps the default ones.
+    """
+    def submitted(job_id):
+        return {"status": "submitted", "job_id": job_id, "scratch_dir": "/mock/scratch/dir"}
+
+    status_tracker = {
+        "input_config": {},
+        "status_output_file": "STATUS.json",
+        "reaction_output_file": "YARP_RXNS.pkl",
+        "reactions": {"rxn_1": {"tasks": {"s.reactant_conformer": submitted("sge_1"),
+                                          "s.product_conformer": submitted("osg_1")}}},
+    }
+    mocker.patch('yarp.progress_yarp.load_state', return_value=(status_tracker, {"rxn_1": MagicMock()}))
+
+    default_cfg = MagicMock(scheduler="sge", container="apptainer", max_active_jobs=10)
+    osg_cfg = MagicMock(scheduler="htcondor")
+    default_task = MagicMock(depends_on=[])
+    default_task.config.run_on = None
+    osg_task = MagicMock(depends_on=[])
+    osg_task.config.run_on = "osg"
+    inp_mock = MagicMock(job_manager=default_cfg, job_profiles={"osg": osg_cfg}, global_tasks={},
+                         pipeline_tasks={"s.reactant_conformer": default_task, "s.product_conformer": osg_task})
+    mocker.patch('yarp.progress_yarp.InputParser', return_value=inp_mock)
+
+    default_jm, osg_jm = MagicMock(), MagicMock()
+    default_jm.is_running.return_value = True
+    osg_jm.is_running.return_value = True
+    get_jm = mocker.patch('yarp.progress_yarp.get_job_manager',
+                          side_effect=lambda scheduler, job_config=None: osg_jm if job_config is osg_cfg else default_jm)
+    get_calc = mocker.patch('yarp.progress_yarp.get_calculator', return_value=MagicMock())
+    mocker.patch('yarp.progress_yarp.pickle.dump')
+    mocker.patch('yarp.progress_yarp.pickle.load', return_value={})
+
+    progress_yarp(tmp_path)
+
+    default_jm.is_running.assert_called_once_with("sge_1")
+    osg_jm.is_running.assert_called_once_with("osg_1")
+    assert {call.args[2] for call in get_calc.call_args_list if call.args[0] is default_task} == {default_cfg}
+    assert {call.args[2] for call in get_calc.call_args_list if call.args[0] is osg_task} == {osg_cfg}
+    get_jm.assert_any_call("htcondor", osg_cfg)
+
+
+class TestAutoRerunOfRemovedJobs:
+    """
+    A finished task whose job the scheduler removed returned nothing. The driver
+    submits it again `htcondor_auto_rerun` times before judging its output, and
+    records what was removed in the task's STATUS entry.
+    """
+
+    def _run(self, tmp_path, mocker, removed, limit=1, meta_extra=None, output_ok=False):
+        meta = {"status": "submitted", "job_id": "job_1", "scratch_dir": "/mock/scratch/dir", **(meta_extra or {})}
+        status_tracker = {"input_config": {}, "status_output_file": "STATUS.json", "reaction_output_file": "YARP_RXNS.pkl",
+                          "reactions": {"rxn_1": {"tasks": {"hl.irc": meta}}}}
+        mocker.patch('yarp.progress_yarp.load_state', return_value=(status_tracker, {"rxn_1": MagicMock()}))
+        task = MagicMock(depends_on=[], task_type="transition_state_optimization")
+        task.config.run_on = None
+        job_cfg = MagicMock(scheduler="htcondor", container="apptainer", max_active_jobs=10, htcondor_auto_rerun=limit)
+        mocker.patch('yarp.progress_yarp.InputParser', return_value=MagicMock(
+            job_manager=job_cfg, job_profiles={}, global_tasks={}, pipeline_tasks={"hl.irc": task}))
+        jm = MagicMock()
+        jm.is_running.return_value = False
+        jm.removed_runs.return_value = removed
+        jm.last_removed_source = "pool job monitor"
+        jm.resubmit_removed.return_value = "job_2"
+        mocker.patch('yarp.progress_yarp.get_job_manager', return_value=jm)
+        calc = MagicMock()
+        calc.check_output.return_value = output_ok
+        mocker.patch('yarp.progress_yarp.get_calculator', return_value=calc)
+        mocker.patch('yarp.progress_yarp.pickle.dump')
+        mocker.patch('yarp.progress_yarp.pickle.load', return_value={})
+        mocker.patch('yarp.progress_yarp.save_state')
+        progress_yarp(tmp_path)
+        return meta, jm, calc
+
+    def test_removed_job_is_submitted_again_and_not_judged(self, tmp_path, mocker):
+        meta, jm, calc = self._run(tmp_path, mocker, removed=["job"])
+        jm.removed_runs.assert_called_once_with("/mock/scratch/dir", "job_1")     # the job id lets the manager ask the pool-side monitor
+        jm.resubmit_removed.assert_called_once_with("/mock/scratch/dir", ["job"])
+        calc.check_output.assert_not_called()
+        assert meta["status"] == "submitted" and meta["job_id"] == "job_2"
+        assert meta["auto_reruns"] == 1
+        assert meta["removed_runs"] == [{"job_id": "job_1", "runs": ["job"], "reported_by": "pool job monitor"}]
+
+    def test_only_the_removed_runs_are_passed_on(self, tmp_path, mocker):
+        meta, jm, _ = self._run(tmp_path, mocker, removed=["irc_run2"])
+        jm.resubmit_removed.assert_called_once_with("/mock/scratch/dir", ["irc_run2"])
+
+    def test_removed_a_second_time_fails_with_the_reason(self, tmp_path, mocker):
+        earlier = {"auto_reruns": 1, "removed_runs": [{"job_id": "job_0", "runs": ["job"]}]}
+        meta, jm, calc = self._run(tmp_path, mocker, removed=["job"], meta_extra=earlier)
+        jm.resubmit_removed.assert_not_called()
+        calc.check_output.assert_called_once()
+        assert meta["status"] == "finished_with_error"
+        assert meta["error_log"].startswith("Removed by the scheduler, no output returned (job)")
+        assert meta["lost_runs"] == ["job"] and len(meta["removed_runs"]) == 2
+
+    def test_a_run_lost_twice_does_not_fail_a_task_whose_other_runs_pass(self, tmp_path, mocker):
+        earlier = {"auto_reruns": 1, "removed_runs": [{"job_id": "job_0", "runs": ["irc_run2"]}]}
+        meta, jm, _ = self._run(tmp_path, mocker, removed=["irc_run2"], meta_extra=earlier, output_ok=True)
+        assert meta["status"] == "terminated_normally" and meta["lost_runs"] == ["irc_run2"]
+
+    def test_zero_turns_it_off(self, tmp_path, mocker):
+        meta, jm, calc = self._run(tmp_path, mocker, removed=["job"], limit=0)
+        jm.resubmit_removed.assert_not_called()
+        assert meta["status"] == "finished_with_error" and meta["lost_runs"] == ["job"]
+
+    def test_nothing_removed_is_the_ordinary_path(self, tmp_path, mocker):
+        meta, jm, calc = self._run(tmp_path, mocker, removed=[])
+        jm.resubmit_removed.assert_not_called()
+        assert meta["status"] == "finished_with_error" and meta["error_log"] == "Output validation failed."
+        assert "removed_runs" not in meta and "lost_runs" not in meta

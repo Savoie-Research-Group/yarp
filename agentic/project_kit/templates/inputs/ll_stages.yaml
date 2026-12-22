@@ -1,0 +1,85 @@
+# --- Low level: conformers + GSM TS guesses (GFN2-xTB) -----------------------
+ll_path:
+  method: init_rxn_path
+  pre_opt:
+    software: pysisyphus
+    lot: xtb
+    opt_type: lbfgs
+    max_cycles: 300
+    charge: @@CHARGE@@
+    multiplicity: @@MULT@@
+    n_cpus: 4
+    mem_per_cpu: 4000
+    max_runtime: "01:00:00"
+  conf_gen:
+    software: crest
+    lot: gfn2
+    charge: @@CHARGE@@
+    n_unpaired_electrons: @@UNPAIRED@@
+    n_cpus: 4
+    mem_per_cpu: 4000
+    max_runtime: "04:00:00"
+  ts_guess:
+    software: pysisyphus
+    gsm_lot: xtb
+    n_conf: 3
+    pair_selection: top_n         # top n_conf conformer pairs; the default "intended" dropped half of KHP's reactions
+    joint_opt: dual
+    bias_lot: uff
+    charge: @@CHARGE@@
+    multiplicity: @@MULT@@
+    n_cpus: 4
+    mem_per_cpu: 4000
+    max_runtime: "04:00:00"
+    keep_crash_logs: True
+
+# --- Low level: R/P opt, TS opt, IRC (GFN2-xTB) ------------------------------
+ll_refine:
+  method: refine_rxn_path
+  initial_geom:
+    reactant:
+      label: conf_gen
+      lot: gfn2
+      software: crest
+    product:
+      label: conf_gen
+      lot: gfn2
+      software: crest
+    transition_state:
+      label: ts_guess
+      lot: xtb
+      software: pysisyphus
+  rp_opt:
+    software: pysisyphus
+    lot: xtb
+    hessian_recalc: 1
+    max_cycles: 300
+    charge: @@CHARGE@@
+    multiplicity: @@MULT@@
+    n_cpus: 4
+    mem_per_cpu: 4000
+    max_runtime: "02:00:00"
+  ts_opt:
+    software: pysisyphus
+    lot: xtb
+    conv_thresh: gau
+    hessian_recalc: 1
+    max_cycles: 300
+    charge: @@CHARGE@@
+    multiplicity: @@MULT@@
+    n_cpus: 4
+    mem_per_cpu: 4000
+    max_runtime: "02:00:00"
+    keep_crash_logs: True
+  irc_val:
+    software: pysisyphus
+    lot: xtb
+    conv_thresh: gau
+    max_cycles: 300
+    divert_unintended: False      # unintended xTB IRCs stay in the main pickle so DFT can judge them
+    charge: @@CHARGE@@
+    multiplicity: @@MULT@@
+    n_cpus: 4
+    mem_per_cpu: 4000
+    max_runtime: "02:00:00"
+    keep_crash_logs: True

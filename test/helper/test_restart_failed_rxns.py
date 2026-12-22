@@ -109,6 +109,23 @@ class TestRestartRestoresTheFailedStep:
         assert {k: v["status"] for k, v in entry["tasks"].items()} == {
             "ll_path.ts_guess": "terminated_normally", "ll_refine.ts_opt": "pending", "ll_refine.irc": "pending"}
 
+    def test_automatic_rerun_count_is_reset_and_kept_in_the_attempt_record(self, tmp_path, khp_reaction):
+        """
+        A task that used up its automatic rerun (progress_yarp) and failed must
+        get a fresh one when restarted by hand; what happened stays on record.
+        """
+        scratch = _tsopt_failed_run(tmp_path, khp_reaction)
+        status = json.loads((tmp_path / "STATUS.json").read_text())
+        status["reactions"]["rxn_1"]["tasks"]["ll_refine.ts_opt"].update(
+            auto_reruns=1, lost_runs=["job"], removed_runs=[{"job_id": "1", "runs": ["job"]}, {"job_id": "2", "runs": ["job"]}])
+        (tmp_path / "STATUS.json").write_text(json.dumps(status))
+
+        restart_failed(tmp_path, all_failed=True, config=CONFIG, job_manager=_jm())
+
+        meta = _load(tmp_path)[0]["reactions"]["rxn_1"]["tasks"]["ll_refine.ts_opt"]
+        assert not {"auto_reruns", "lost_runs", "removed_runs"} & set(meta)
+        assert meta["attempts"][0]["auto_reruns"] == 1 and meta["attempts"][0]["lost_runs"] == ["job"]
+
     def test_partial_results_of_the_failed_step_are_cleared_others_kept(self, tmp_path, khp_reaction):
         """
         The failed TS-opt's scrape left one optimized TS behind; the progress

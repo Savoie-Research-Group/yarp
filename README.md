@@ -103,6 +103,114 @@ egat:
   mem_per_cpu: 1000           # in MB
 ```
 
+## Running on HTCondor (e.g. the OSPool)
+
+A dispatcher for the handoff mode, a project generator and a setup guide for new users (including
+SSH to an OSG access point) are in [`agentic/`](agentic/README.md).
+
+`scheduler: htcondor` submits each task as one HTCondor job. It is meant for pools where the worker
+node shares no filesystem with the host that submits, such as the OSPool.
+
+```yaml
+  job manager:
+     scheduler: htcondor
+     container: apptainer                 # required: HTCondor starts each job inside a .sif image
+     max_active_jobs: 50
+     htcondor_image_map: /path/to/path_to_container   # optional, see below
+     htcondor_image_prefix: "osdf://"     # optional: put in front of the image path (OSPool: images are fetched through OSDF)
+     htcondor_request_disk: 4 GB          # optional (default = 4 GB)
+     htcondor_auto_rerun: 1               # optional (default = 1): resubmit jobs the pool removed this many times
+     htcondor_extra_lines:                # optional: raw submit-file lines added to every job
+       - requirements = (Microarch >= "x86_64-v3")
+```
+
+How it differs from the other schedulers:
+
+- **The job runs inside the image.** HTCondor starts the container, so the job script holds only the
+  command itself (no `apptainer exec`) and no path of the submitting host. HTCondor copies the task
+  folder to the worker and copies the files in the job's top folder back before the job leaves the queue.
+- **Images are never pulled.** A missing image is an error. By default the image is the same
+  `<sif_location>/<name>.sif` file the other schedulers use. `htcondor_image_map` names a text file
+  with one `<YARP image name> <path>` pair per line (`#` starts a comment), for images that live
+  elsewhere or under other file names:
+  ```
+  erm42/yarp:pysis_xtb   /ospool/ap40/data/<user>/yarp_sif/pysis_xtb.sif
+  orca_6.0.1.sif         /ospool/ap40/data/<user>/orca.sif
+  ```
+- **Resources** come from each task block as usual: `n_cpus`, `n_cpus x mem_per_cpu`, and `max_runtime`.
+  A job that runs longer than `max_runtime`, or stays held for an hour, is removed. A job held for
+  a file-transfer error is released up to twice. An evicted job starts again.
+- **Removed jobs are submitted again once.** HTCondor returns nothing from a removed job, so a
+  stalled job and a slow one look the same. When a task's jobs have left the queue, the driver
+  finds out which were removed: from the task folder's `htcondor.log`, or, with a handoff folder,
+  from the record the dispatcher's job monitor on the pool side wrote into the done ticket
+  (`history`; the log is then only the fallback). Removed jobs are submitted again, and only those
+  (for a task with one job per transition state, only the removed runs). `htcondor_auto_rerun` sets how
+  many times (default 1; 0 turns it off). The task's entry in `STATUS.json` records it:
+  `auto_reruns`, `removed_runs` (each with `reported_by`: `pool job monitor` or `htcondor.log`),
+  and `lost_runs` for runs that were removed on the last try as well. A task whose only job is lost fails with "Removed by the scheduler, no output returned";
+  a task that lost some runs is judged on the runs that came back. Each earlier attempt's log is
+  kept as `htcondor.attempt<N>.log`.
+- **One job per transition state.** A TS optimization or IRC task covers up to a few TS guesses
+  (`tsopt_run1..N`, `irc_run1..N`). Other schedulers run them one after another in one job; under
+  HTCondor each is its own job, so they run at the same time, an eviction costs one of them, and a
+  guess that does not converge cannot use up the time of the others.
+- **Supported tasks so far:** the pre-optimization, conformer generation, reactant/product
+  optimization, TS optimization and IRC. An input with any other task (ML prediction, TS guess) is
+  rejected when it is parsed, as is `use_local_scratch`.
+
+### Running only some stages on HTCondor
+
+A run can use more than one place to run jobs. `profiles` under the job manager names the extra
+ones, and a task block opts in with `run_on`. A block without `run_on` uses the default job manager,
+so an input without profiles behaves as before.
+
+```yaml
+  job manager:
+     scheduler: sge                       # default: where every block without run_on runs
+     queue: long
+     container: apptainer
+     max_active_jobs: 28                  # one count for the whole run, all profiles together
+     profiles:
+       osg:                               # any name
+         scheduler: htcondor
+         htcondor_image_map: /path/to/path_to_container
+         htcondor_image_prefix: "osdf://"
+         htcondor_handoff_dir: /path/to/handoff      # only if this host cannot submit to the pool, see below
+...
+ll_path:
+  method: init_rxn_path
+  conf_gen:
+     software: crest
+     run_on: osg                          # these jobs go to the 'osg' profile
+```
+
+A profile starts from the default job manager's settings and overrides the keys it lists.
+`max_active_jobs` cannot be set in a profile.
+
+### When the host running YARP cannot submit to the pool
+
+Set `htcondor_handoff_dir`. YARP then writes the task folder and job script as usual but does not
+call `condor_submit`. For each job it writes a ticket `ready/<job_id>.json` (task folder and script
+name) into that folder, and treats the job as running until `done/<job_id>.json` appears. An external
+dispatcher is responsible for everything in between: copying the task folder to the pool's access
+point, submitting it there, copying the folder back, and then writing the done ticket. YARP judges
+the job by its output files as usual. Without a dispatcher the jobs wait forever.
+
+A refinement stage re-optimizes the TS found at the lower level; it makes no guess of its own. A TS
+optimization that fails or runs far longer than the others usually has a poor starting TS, and the
+same job again gives the same result.
+`python -m helper.ts_retry_candidates <run_dir> --pool <other low-level pickles>` looks, for the
+reactions whose TS optimization failed, had a job removed and rerun, or is still out once 90% have
+finished, for low-level TSs in other low-level runs that the low-level IRC validated and that this
+run never received. What it finds goes into `unused_ts_reactions.pkl`, the `initial_structure`
+(type `yarp_pickle`, mode `reaction`) of a new refinement run. If it finds none it says "not
+available" (exit code 4): a new search at the same level mostly returns the same TS, and a search
+with g-xTB is not possible at this time (no container for CREST at g-xTB).
+
+Each task folder keeps `htcondor.sub` (the submit file YARP wrote) and HTCondor's `htcondor.log`,
+`htcondor.out` and `htcondor.err` when a job fails.
+
 ## Heads up about containers!
 
 YARP relies extensively on containers to manage software dependencies necessary for reaction path characterization.

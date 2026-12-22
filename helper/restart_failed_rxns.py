@@ -151,6 +151,15 @@ def restart_failed(work_dir, hashes=None, all_failed=False, include_filtered=Fal
         config = config or InputParser(status["input_config"])
         job_manager = job_manager or get_job_manager(config.job_manager.scheduler)
 
+        def manager_for(task_id):
+            """The manager of the profile a task runs under (`run_on`), else the default one."""
+            task_def = config.pipeline_tasks.get(task_id) or config.global_tasks.get(task_id)
+            profile = getattr(getattr(task_def, "config", None), "run_on", None)
+            if not isinstance(profile, str):
+                return job_manager
+            job_config = config.job_profiles[profile]
+            return get_job_manager(job_config.scheduler, job_config)
+
         failed_pkl = work_dir / "failed_rxns.pkl"
         failed_json = work_dir / "failed_status.json"
         failed_rxns = pickle.load(open(failed_pkl, "rb")) if failed_pkl.exists() else {}
@@ -186,7 +195,7 @@ def restart_failed(work_dir, hashes=None, all_failed=False, include_filtered=Fal
 
             running = [(tid, m["job_id"]) for tid, m in entry["tasks"].items()
                        if m["status"] in STILL_QUEUED and m.get("job_id")
-                       and job_manager.is_running(m["job_id"])]
+                       and manager_for(tid).is_running(m["job_id"])]
             if running:
                 skipped[h] = "job still running: " + ", ".join(f"{tid} (job {j})" for tid, j in running)
                 continue
@@ -246,6 +255,10 @@ def restart_failed(work_dir, hashes=None, all_failed=False, include_filtered=Fal
                 meta.setdefault("attempts", []).append(record)
                 meta.update(status="pending", job_id=None, scratch_dir=None, attempt=attempt + 1)
                 meta.pop("error_log", None)
+                # The automatic rerun count (progress_yarp) belongs to the attempt that failed.
+                for key in ("auto_reruns", "removed_runs", "lost_runs"):
+                    if key in meta:
+                        record[key] = meta.pop(key)
                 if seed is not None:
                     meta["seed"] = seed
             if not dry_run:

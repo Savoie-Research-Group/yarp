@@ -243,14 +243,17 @@ class PysisyphusIRCValCalculator(IRCValTask):
             f.write("echo 'Starting YARP serial IRC execution...'\n\n")
             
             for i in range(1, self._get_num_runs() + 1):
+                # Under HTCondor each run is its own job (see calc_base.write_run_split).
+                guard_open, guard_close = self.run_guard(i)
+                f.write(guard_open)
                 f.write(f"echo '--- Running IRC {i} ---'\n")
                 # The container mounts self.scratch_dir to /work
-                f.write(f"cd /work/irc_run{i}\n") 
+                f.write(f"cd {self.container_work_dir()}/irc_run{i}\n") 
                 
                 # Execute pysis within the specific folder, saving logs locally
                 log = self._log_prefix(f"irc_run{i}")
                 f.write(f"pysis irc_{i}_input.yaml > {log}irc_{i}.log 2> {log}irc_{i}.err\n")
-                f.write(f"echo '--- Finished IRC {i} ---'\n\n")
+                f.write(f"echo '--- Finished IRC {i} ---'\n{guard_close}\n")
                 
         # Make executable
         inner_script_path.chmod(0o755)
@@ -266,7 +269,8 @@ class PysisyphusIRCValCalculator(IRCValTask):
         with open(submit_script_path, "w") as f:
             f.write("#!/bin/bash\n")
             self.write_scheduler_headers(f)
-            f.write(f"{prefix} bash /work/run_pysis_inner.sh\n")
+            self.write_run_split(f, [f"irc_run{i}" for i in range(1, self._get_num_runs() + 1)])
+            f.write(f"{prefix} bash {self.container_work_dir()}/run_pysis_inner.sh{self.inner_script_args()}\n")
             
         submit_script_path.chmod(0o755)
         
@@ -471,15 +475,18 @@ class OrcaIRCValCalculator(IRCValTask):
             f.write("echo 'Starting YARP serial IRC execution...'\n\n")
             
             for i in range(1, self._get_num_runs() + 1):
+                # Under HTCondor each run is its own job (see calc_base.write_run_split).
+                guard_open, guard_close = self.run_guard(i)
+                f.write(guard_open)
                 f.write(f"echo '--- Running IRC {i} ---'\n")
                 # The container mounts self.scratch_dir to /work
-                f.write(f"cd /work/irc_run{i}\n") 
+                f.write(f"cd {self.container_work_dir()}/irc_run{i}\n") 
                 
                 # Execute orca within the specific folder, saving logs locally
                 f.write(f"orca=$(which orca)\n")
                 log = self._log_prefix(f"irc_run{i}")
                 f.write(f"$orca irc_{i}.inp > {log}irc_{i}.out 2> {log}irc_{i}.err\n")
-                f.write(f"echo '--- Finished IRC {i} ---'\n\n")
+                f.write(f"echo '--- Finished IRC {i} ---'\n{guard_close}\n")
                 
         # Make executable
         inner_script_path.chmod(0o755)
@@ -494,7 +501,8 @@ class OrcaIRCValCalculator(IRCValTask):
         with open(submit_script_path, "w") as f:
             f.write("#!/bin/bash\n")
             self.write_scheduler_headers(f)
-            f.write(f"{prefix} bash /work/run_orca_inner.sh\n")
+            self.write_run_split(f, [f"irc_run{i}" for i in range(1, self._get_num_runs() + 1)])
+            f.write(f"{prefix} bash {self.container_work_dir()}/run_orca_inner.sh{self.inner_script_args()}\n")
             
         submit_script_path.chmod(0o755)
         
@@ -588,7 +596,11 @@ class OrcaIRCValCalculator(IRCValTask):
         return True
 
     def cleanup(self):
-        """Per run dir: keep inp, output log, and IRC endpoint geometries; delete input TS xyz, .gbw, .densities, etc."""
+        """
+        Per run dir: keep inp, output log, the IRC endpoint geometries and the
+        full path (`_IRC_Full_trj.xyz`, every geometry from one end to the
+        other, a few tens of kB); delete input TS xyz, .gbw, .densities, etc.
+        """
         num_runs = self._get_num_runs()
         for i in range(1, num_runs + 1):
             run_dir = self.scratch_dir / f"irc_run{i}"
@@ -596,7 +608,8 @@ class OrcaIRCValCalculator(IRCValTask):
                 continue
             if self.config.keep_crash_logs and not self._is_run_successful(i):
                 continue
-            keep = {f"irc_{i}.inp", f"irc_{i}.out", f"irc_{i}_IRC_F.xyz", f"irc_{i}_IRC_B.xyz"}
+            keep = {f"irc_{i}.inp", f"irc_{i}.out", f"irc_{i}_IRC_F.xyz", f"irc_{i}_IRC_B.xyz",
+                    f"irc_{i}_IRC_Full_trj.xyz"}
             for item in run_dir.iterdir():
                 if item.name not in keep:
                     if item.is_file():

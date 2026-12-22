@@ -1,0 +1,6 @@
+# Image file on the OSG access point for each container image YARP asks for
+# (job_manager ... htcondor_image_map). One "<YARP image name> <path>" pair per line.
+erm42/yarp@sha256:953321ed7c7f9c79218d5ff7362ee1b4fd34fdf377c8e45677111981e78f13bc  @@OSG_DATA@@/yarp_sif/crest.sif
+erm42/yarp:pysis_xtb  @@OSG_DATA@@/yarp_sif/pysis_xtb.sif
+# YARP's name for its ORCA image is fixed in the code; the file on ap40 is ORCA 6.1.1.
+orca_6.0.1.sif  @@OSG_DATA@@/orca_6_1_1-zip-multiwfn-2.sif

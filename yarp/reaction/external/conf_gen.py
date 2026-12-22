@@ -214,7 +214,7 @@ class CrestConfCalculator(ConfTask):
             with open(script_path, "w") as f:
                 f.write("#!/bin/bash\n")
                 self.write_scheduler_headers(f)
-                f.write(f"cd {self.scratch_dir}\n")
+                f.write(f"cd {self.script_work_dir()}\n")
                 f.write(f"{full_command} > crest_run.log 2> crest_run.err\n")
         except PermissionError:
             raise PermissionError(
@@ -462,7 +462,7 @@ class RdkitConfCalculator(ConfTask):
             with open(script_path, "w") as f:
                 f.write("#!/bin/bash\n")
                 self.write_scheduler_headers(f)
-                f.write(f"cd {self.scratch_dir}\n")
+                f.write(f"cd {self.script_work_dir()}\n")
                 f.write(f"{prefix} {self._container_args()} > {self.log_file} 2> {self.err_file}\n")
         except PermissionError:
             raise PermissionError(

@@ -235,6 +235,35 @@ class TestOrcaJobScripts:
 
         assert (scratch / "run_orca_inner.sh").read_text() == ORCA_INNER_SCRIPT
 
+    def test_htcondor_scripts_use_the_job_folder_and_one_job_per_guess(self, tmp_path):
+        """
+        Under HTCondor there is no /work mount and no container command (the
+        job is already in the image), and each tsopt_run{i} is its own job.
+        """
+        sif_dir = tmp_path / "sifs"
+        sif_dir.mkdir()
+        (sif_dir / "orca_6.0.1.sif").touch()
+        job_config = JobManagerConfig(scheduler="htcondor", container="apptainer", sif_location=str(sif_dir))
+        ts_geom = {key: ts_conf(tag, key, ONE_IMAG)
+                   for tag, key in ((1, "1_tsopt_xtb_pysisyphus"), (2, "2_tsopt_xtb_pysisyphus"))}
+        calc = make_calc(OrcaTSOptCalculator, ts_geom, XTB_TS_OPT, job_config=job_config)
+        scratch = tmp_path / "SCRATCH" / "abc123_refine.transition_state_optimization"
+        calc.set_scratch_dir(scratch)
+        calc.generate_input()
+        calc.write_submission_script()
+
+        outer = (scratch / "submit_tsopt.sh").read_text().splitlines()
+        assert outer[1].startswith("#HTCONDOR ")
+        # one HTCondor job per TS guess: a guess that does not converge cannot hold up the others
+        assert outer[-2] == "#HTCONDOR_SPLIT tsopt_run1 tsopt_run2"
+        assert outer[-1] == ' bash "$_CONDOR_SCRATCH_DIR"/run_orca_inner.sh "$1"'
+        expected = ORCA_INNER_SCRIPT.replace("cd /work/", 'cd "$_CONDOR_SCRATCH_DIR"/')
+        for i in (1, 2):
+            expected = expected.replace(f"echo '--- Running TSOPT {i} ---'\n",
+                                        f'if [ -z "$1" ] || [ "$1" = "{i}" ]; then\necho \'--- Running TSOPT {i} ---\'\n')
+            expected = expected.replace(f"echo '--- Finished TSOPT {i} ---'\n", f"echo '--- Finished TSOPT {i} ---'\nfi\n")
+        assert (scratch / "run_orca_inner.sh").read_text() == expected
+
     def test_staged_outer_script(self, tmp_path):
         """Staging adds the staging block and changes the container line; nothing else."""
         _, scratch, sif = self._write(tmp_path, staged=True)

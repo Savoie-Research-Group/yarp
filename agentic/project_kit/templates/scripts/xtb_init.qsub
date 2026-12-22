@@ -1,0 +1,18 @@
+#!/bin/bash
+#$ -N xtb_init
+#$ -q @@QUEUE@@
+#$ -pe smp 1
+#$ -l h_rt=01:00:00
+#$ -o @@ROOT@@/logs/
+#$ -j y
+# Product enumeration (yarp init) on a compute node. Submitted by scripts/xtb_01_new_run.sh:
+#   qsub -N init_<run> -v RUN_DIR=<project>/xtb/<run> scripts/xtb_init.qsub
+# Needs no network and no container.
+source @@ROOT@@/env.sh
+cd "$RUN_DIR"
+if [ -e STATUS.json ]; then echo "STATUS.json exists; refusing to re-initialize $RUN_DIR"; exit 1; fi
+python -c "import yarp; print('yarp from', yarp.__file__)" > init.out
+git -C "$YARP_SRC" log -1 --oneline >> init.out 2>&1
+python -m yarp.initialize_yarp input.yaml >> init.out 2>&1
+tail -5 init.out
+python -m helper.read_pkl xtb.pkl > enumerated_reactions.txt 2>&1 || true

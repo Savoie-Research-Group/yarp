@@ -1,0 +1,51 @@
+# What scripts/explore.py explores. Edit here, not in the script.
+# All species are treated as neutral. The spin multiplicity of a reaction is |unpaired(seed) - unpaired(partner)| + 1
+# (low-spin coupling: closed shell + OH -> doublet, closed shell + O2 -> triplet, radical + O2 -> doublet).
+
+start_species:                 # known from experiment (Berndt et al. 2024): explored from at depth 1
+  - {name: DMSO, smiles: 'CS(C)=O'}
+  - {name: MSIA, smiles: 'CS(=O)O'}
+
+partners:                      # each seed is enumerated alone and together with each of these
+  - {name: OH,  smiles: '[OH]',   unpaired: 1}
+  - {name: H2O, smiles: 'O',      unpaired: 0}
+  - {name: O2,  smiles: '[O][O]', unpaired: 2}     # YARP draws O2 as O=O; the triplet is set through 'unpaired'
+
+targets:                       # the search is for validated routes from a start species to one of these
+  - {name: H2SO3, smiles: 'OS(O)=O'}
+explore_from_targets: false    # a target is an end point, not a reactant
+
+seed_element: s                # only product molecules containing this element become reactants of the next depth
+
+enumeration:
+  orders: [1, 2]               # concerted break-n/form-n, n = 1 and 2
+  radical_fragmentation: true  # also break-1/form-0 (sequential mode) for a radical seed on its own, e.g. CH3SO2 -> CH3 + SO2
+  lewis_score: 0.2             # raised for sulfur: YARP writes S-O as S+ - O-, radicals score 0.05-0.15
+  formal_charge: 5.0
+product_filters:               # applied after the two Lewis filters, before anything is submitted
+  small_rings: true            # drop products with a 3- or 4-membered ring
+  carbon_lone_pair: true       # drop products with a carbene / carbanion carbon (CO exempt), e.g. [CH2-][S+] ylides
+
+max_depth: 4
+replicas: 2                    # xTB replicas per depth and multiplicity (CREST has no seed)
+jobs_total: 84                 # SGE jobs running at once, shared by all runs of a depth
+
+gate:                          # the xTB-IRC intervention; see PLAN.md section 4
+  max_reactions: 1000          # N: a depth with more new reactions than this is not run as is
+  max_open_seeds: 50           # "open" mode is only tried when the unscreened seed list is at most this long
+  trim_orders: {OH: [1], O2: [1]}   # above N: for these partners only break-1/form-1 (radical steps); b2f2 stays for 'alone' and H2O
+  barrier_ladder: [80, 60, 40] # kcal/mol: tried in this order when the trimmed, screened depth is still above N
+                               # last option: lowest-barrier seeds first until N is filled
+
+reference_reactions:           # steps of the paper's scheme: run first as the pilot, and tracked in STATUS.md
+  - {name: path1_DMSO+OH->MSIA+CH3,    seed: 'CS(C)=O', partner: OH, product: 'CS(=O)O.[CH3]'}
+  - {name: DMSO+OH->adduct,            seed: 'CS(C)=O', partner: OH, product: 'C[S](C)(=O)O'}
+  - {name: path2_MSIA+OH->adduct,      seed: 'CS(=O)O', partner: OH, product: 'C[S](=O)(O)O'}
+  - {name: path3_MSIA+OH->H2SO3+CH3,   seed: 'CS(=O)O', partner: OH, product: 'OS(O)=O.[CH3]'}
+  - {name: path4_MSIA+OH->CH3SO2+H2O,  seed: 'CS(=O)O', partner: OH, product: 'C[S](=O)=O.O'}
+  - {name: MSIA+H2O->H2SO3+CH4,        seed: 'CS(=O)O', partner: H2O, product: 'OS(O)=O.C'}
+  - {name: adduct->CH3SO2+H2O,         seed: 'C[S](=O)(O)O', partner: alone, product: 'C[S](=O)=O.O'}
+  - {name: CH3SO2+O2->CH3S(O)2OO,      seed: 'C[S](=O)=O', partner: O2, product: 'CS(=O)(=O)O[O]'}
+  - {name: adduct->H2SO3+CH3_b1f0,     seed: 'C[S](=O)(O)O', partner: alone, product: 'OS(O)=O.[CH3]'}
+  - {name: CH3SO2->CH3+SO2_b1f0,       seed: 'C[S](=O)=O', partner: alone, product: '[CH3].O=S=O'}
+  - {name: DMSO-OH-adduct->MSIA+CH3_b1f0, seed: 'C[S](C)(=O)O', partner: alone, product: 'CS(=O)O.[CH3]'}

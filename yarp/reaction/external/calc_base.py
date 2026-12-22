@@ -3,6 +3,8 @@ from pathlib import Path
 import shutil
 import subprocess
 
+from yarp.reaction.external.job_manager import HTCONDOR_DIRECTIVE, HTCONDOR_SPLIT
+
 
 class CalculatorInputError(Exception):
     """
@@ -23,6 +25,18 @@ class CalculatorInputError(Exception):
     """
 
 
+# What `apptainer run <image>` executes. Under HTCondor the job is already
+# inside the image, so an image that is used through its entrypoint is started
+# with this file instead.
+APPTAINER_RUNSCRIPT = "/.singularity.d/runscript"
+
+
+def htcondor_seconds(hh_mm_ss: str) -> int:
+    """A task's `max_runtime` ("HH:MM:SS") in seconds."""
+    hours, minutes, seconds = (int(part) for part in hh_mm_ss.split(":"))
+    return 3600 * hours + 60 * minutes + seconds
+
+
 class AsyncYarpCalculator:
     """
     Base class defining the asynchronous lifecycle interface required by progress_yarp.py.
@@ -38,6 +52,8 @@ class AsyncYarpCalculator:
             self.reactions = None
         self.job_manager = job_config
         self.scratch_dir = None
+        # Image this job runs in under HTCondor; set by get_container_prefix.
+        self._htcondor_image = None
 
     def set_scratch_dir(self, path: Path):
         self.scratch_dir = path
@@ -46,6 +62,96 @@ class AsyncYarpCalculator:
     def _use_local_scratch(self) -> bool:
         """Whether this job runs in node-local scratch: the task asks for it, and only SGE implements it."""
         return self.job_manager.scheduler == "sge" and self.config.use_local_scratch
+
+    def _in_htcondor_job(self) -> bool:
+        """
+        Whether the job script runs inside the image already.
+
+        Under HTCondor the worker node shares no filesystem with the host that
+        submits, and HTCondor starts the job inside the image. So the script
+        must not start a container, and must not use any path of the
+        submitting host: it works in the folder HTCondor starts it in, which
+        holds a copy of the task dir.
+        """
+        return self.job_manager.scheduler == "htcondor"
+
+    def script_work_dir(self) -> str:
+        """The folder a job script changes into: the task dir, or "." under HTCondor."""
+        return "." if self._in_htcondor_job() else str(self.scratch_dir)
+
+    def container_work_dir(self) -> str:
+        """
+        The task dir as a job script sees it from inside the container: the
+        /work bind mount, or under HTCondor the folder HTCondor starts the job
+        in (there is no bind mount to choose; HTCondor names the folder in
+        $_CONDOR_SCRATCH_DIR).
+        """
+        return '"$_CONDOR_SCRATCH_DIR"' if self._in_htcondor_job() else "/work"
+
+    # --- One job per run folder (HTCondor only) ---
+    # A task that works through several run folders (tsopt_run1, tsopt_run2,
+    # ... or irc_run1, ...) normally does them one after another in one job.
+    # On an HTCondor pool like the OSPool that goes wrong in two ways: a job
+    # can be evicted at any time and then starts again from nothing, so a long
+    # serial job may never finish; and one run that does not converge (a poor
+    # TS guess can take hundreds of cycles) uses up the job's time limit, so
+    # the runs behind it never start and nothing at all comes back. A
+    # calculator that calls the three helpers below gets one job per run
+    # folder there instead; under every other scheduler they add nothing to
+    # its scripts. Used by the TS optimization and IRC calculators.
+
+    def write_run_split(self, f, run_dirs):
+        """In the outer script: ask the HTCondor job manager for one job per run folder."""
+        if self._in_htcondor_job():
+            f.write(f"{HTCONDOR_SPLIT}{' '.join(run_dirs)}\n")
+
+    def inner_script_args(self) -> str:
+        """In the outer script: hand the job's run number (its first argument) on to the inner script."""
+        return ' "$1"' if self._in_htcondor_job() else ""
+
+    def run_guard(self, i: int) -> tuple:
+        """In the inner script: the lines to put around run `i` so that a job given a run number does only that run."""
+        if self._in_htcondor_job():
+            return f'if [ -z "$1" ] || [ "$1" = "{i}" ]; then\n', "fi\n"
+        return "", ""
+
+    def _htcondor_image_path(self, image_name: str) -> str:
+        """
+        The image HTCondor runs the job in, as written to the submit file.
+
+        Looked up in `htcondor_image_map` if one is set, else the same
+        <sif_location>/<name>.sif the other schedulers use. A missing image is
+        an error rather than a pull: the submitting host of an HTCondor pool is
+        a shared access point, where building an image is neither light nor
+        always possible.
+        """
+        jm = self.job_manager
+        if jm.htcondor_image_map:
+            images = {}
+            for line in Path(jm.htcondor_image_map).read_text().splitlines():
+                parts = line.split("#")[0].split()
+                if len(parts) == 2:
+                    images[parts[0]] = parts[1]
+            if image_name not in images:
+                raise FileNotFoundError(
+                    f"No image listed for '{image_name}' in htcondor_image_map: {jm.htcondor_image_map}\n"
+                    f"Add a line '{image_name} /path/to/image.sif'."
+                )
+            path = images[image_name]
+        else:
+            sanitized = image_name.replace("/", "_").replace(":", "_")
+            path = str(Path(jm.sif_location) / (sanitized if sanitized.endswith(".sif") else f"{sanitized}.sif"))
+
+        # A path the submitting host can see is checked; anything else (a URL)
+        # can only be checked by the worker node. With a handoff folder the
+        # submitting host is another machine, so nothing can be checked here.
+        if path.startswith("/") and not jm.htcondor_handoff_dir and not Path(path).exists():
+            raise FileNotFoundError(
+                f"Image for '{image_name}' not found: {path}\n"
+                "The 'htcondor' scheduler does not pull images. Put the .sif there first, e.g.\n"
+                f"  apptainer pull {path} docker://{image_name}"
+            )
+        return f"{jm.htcondor_image_prefix}{path}"
 
     def _mounts(self, flag: str, work_dir: str) -> str:
         """
@@ -88,6 +194,17 @@ class AsyncYarpCalculator:
         (e.g. {"OMP_NUM_THREADS": 4}). Passed via -e for Docker and --env for Apptainer.
         """
         launch = "yarp_bg " if self._use_local_scratch() else ""
+
+        if self._in_htcondor_job():
+            # The job is already inside the image: no container command, only
+            # the environment and, for an entrypoint image, its runscript.
+            self._htcondor_image = self._htcondor_image_path(image_name)
+            parts = []
+            if env_vars:
+                parts.append("env " + " ".join(f"{k}={v}" for k, v in env_vars.items()))
+            if apptainer_run:
+                parts.append(APPTAINER_RUNSCRIPT)
+            return " ".join(parts)
 
         if self.job_manager.container == "docker":
             # 1. Check if the image exists locally.
@@ -260,7 +377,57 @@ class AsyncYarpCalculator:
             if self._use_local_scratch():
                 self._write_local_scratch_staging(f)
 
+        elif scheduler == "htcondor":
+            self._write_htcondor_directives(f)
+
         # If 'local', we don't need scheduler headers!
+
+    def _write_htcondor_directives(self, f):
+        """
+        Write this job's HTCondor submit-file lines into the script, each
+        behind HTCONDOR_DIRECTIVE.
+
+        File transfer, the executable and the log files are the same for every
+        job, so `HTCondorJobManager.submit` adds those. Here is what depends on
+        the task: the image, the resources, and when to give up.
+
+        Giving up is left to HTCondor, so the driver only ever asks "is the job
+        still in the queue":
+        - an evicted job goes back to idle and starts again (HTCondor default);
+        - a job held for a file-transfer error (hold codes 12 and 13, which
+          cover a failed image download) is released up to twice, ten minutes
+          after each hold;
+        - a job is removed once it has run longer than the task's
+          `max_runtime`, or has been held for an hour.
+        A removed job leaves the queue without its outputs. The driver sees
+        that in the job log and submits it again `htcondor_auto_rerun` times
+        (see progress_yarp); after that it fails `check_output` like any other
+        failed job.
+
+        No `max_retries`: the scripts exit non-zero when the chemistry fails
+        (e.g. CREST not converging), and running that again would fail again.
+        """
+        if self._htcondor_image is None:
+            raise RuntimeError("get_container_prefix() must be called before write_scheduler_headers() "
+                               "under the 'htcondor' scheduler: the job's image is not known yet.")
+        jm = self.job_manager
+        cpus = self.config.n_cpus
+        runtime = htcondor_seconds(self.config.max_runtime)
+        lines = [
+            f'batch_name = {jm.job_name}',
+            f'+SingularityImage = "{self._htcondor_image}"',
+            f'request_cpus = {cpus}',
+            f'request_memory = {self.config.mem_per_cpu * cpus} MB',
+            f'request_disk = {jm.htcondor_request_disk}',
+            'periodic_release = (NumHolds <= 2) && ((HoldReasonCode == 12) || (HoldReasonCode == 13)) '
+            '&& ((time() - EnteredCurrentStatus) > 600)',
+            f'periodic_remove = ((JobStatus == 2) && ((time() - EnteredCurrentStatus) > {runtime})) '
+            '|| ((JobStatus == 5) && ((time() - EnteredCurrentStatus) > 3600))',
+            *jm.htcondor_extra_lines,
+        ]
+        for line in lines:
+            f.write(f"{HTCONDOR_DIRECTIVE}{line}\n")
+        f.write("\n")
 
     def _write_local_scratch_staging(self, f):
         """

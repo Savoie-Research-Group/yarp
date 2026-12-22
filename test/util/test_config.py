@@ -234,3 +234,71 @@ class TestPairSelection:
         """top_n ignores the threshold, so a user who sets one has misconfigured the block."""
         with pytest.raises(ValueError, match="'pair_threshold' is only used with pair_selection 'intended'"):
             MULTI_TASK_CONFIGS["ts_guess"](pair_selection="top_n", pair_threshold=value)
+
+
+class TestJobManagerHTCondor:
+    """The 'htcondor' scheduler: accepted without a queue, never with Docker."""
+
+    def test_needs_no_queue(self):
+        job_config = JobManagerConfig(scheduler="HTCondor", container="apptainer")
+
+        assert job_config.scheduler == "htcondor"
+        assert job_config.queue is None
+
+    def test_defaults(self):
+        job_config = JobManagerConfig(scheduler="htcondor", container="apptainer")
+
+        assert job_config.htcondor_image_map is None
+        assert job_config.htcondor_image_prefix == ""
+        assert job_config.htcondor_request_disk == "4 GB"
+        assert job_config.htcondor_extra_lines == []
+
+    def test_docker_is_rejected(self):
+        with pytest.raises(ValueError, match="runs each job inside a .sif image"):
+            JobManagerConfig(scheduler="htcondor", container="docker")
+
+    @pytest.mark.parametrize("key, value", [
+        ("htcondor_image_map", 5),
+        ("htcondor_image_prefix", None),
+        ("htcondor_request_disk", ""),
+        ("htcondor_extra_lines", "requirements = True"),
+        ("htcondor_extra_lines", [5]),
+    ])
+    def test_wrong_types_are_rejected(self, key, value):
+        with pytest.raises(ValueError, match=f"'{key}'"):
+            JobManagerConfig(scheduler="htcondor", container="apptainer", **{key: value})
+
+    def test_unknown_scheduler_message_lists_htcondor(self):
+        with pytest.raises(ValueError, match="'local', 'sge', 'slurm', and 'htcondor'"):
+            JobManagerConfig(scheduler="pbs")
+
+
+class TestJobManagerHTCondorAutoRerun:
+    """`htcondor_auto_rerun`: how often the driver resubmits jobs the pool removed without output."""
+
+    def test_one_rerun_by_default(self):
+        assert JobManagerConfig(scheduler="htcondor", container="apptainer").htcondor_auto_rerun == 1
+
+    @pytest.mark.parametrize("value", [0, 3])
+    def test_accepts_a_count(self, value):
+        assert JobManagerConfig(scheduler="htcondor", container="apptainer",
+                                htcondor_auto_rerun=value).htcondor_auto_rerun == value
+
+    @pytest.mark.parametrize("value", [-1, 1.5, "1", True, None])
+    def test_bad_value_is_rejected(self, value):
+        with pytest.raises(ValueError, match="'htcondor_auto_rerun'"):
+            JobManagerConfig(scheduler="htcondor", container="apptainer", htcondor_auto_rerun=value)
+
+
+class TestJobManagerHTCondorHandoff:
+    def test_off_by_default(self):
+        assert JobManagerConfig(scheduler="htcondor", container="apptainer").htcondor_handoff_dir is None
+
+    def test_only_for_htcondor(self):
+        with pytest.raises(ValueError, match="only applies to the 'htcondor' scheduler"):
+            JobManagerConfig(scheduler="sge", container="apptainer", queue="long", htcondor_handoff_dir="/handoff")
+
+    @pytest.mark.parametrize("value", [5, "", "  "])
+    def test_bad_value_is_rejected(self, value):
+        with pytest.raises(ValueError, match="'htcondor_handoff_dir'"):
+            JobManagerConfig(scheduler="htcondor", container="apptainer", htcondor_handoff_dir=value)

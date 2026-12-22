@@ -27,7 +27,7 @@ from yarp.reaction.external.conf_gen import (
 from yarp.reaction.state import state
 import yarp as yp
 from yarp.reaction.reaction import reaction
-from yarp.util.config import ConformerConfig
+from yarp.util.config import ConformerConfig, JobManagerConfig
 
 
 def _conf(geo, elements, ctype):
@@ -224,6 +224,27 @@ class TestCrestThreadEnvironment:
         assert "--env OMP_NUM_THREADS=4" in script
         assert "--env MKL_NUM_THREADS=4" in script
         assert "-T 4" in script
+
+    def test_htcondor_script_starts_no_container_and_uses_no_host_path(self, khp_reaction, tmp_path):
+        """Under HTCondor the job is already inside the image, in a copy of the task dir."""
+        config = SimpleNamespace(lot="gfn2", n_cpus=4, mem_per_cpu=2000, max_runtime="04:00:00", charge=0,
+                                 n_unpaired_electrons=0, seed=None, solvent=None, use_local_scratch=False)
+        task_def = SimpleNamespace(task_type="reactant_conformer", config=config,
+                                   task_id="s.reactant_conformer")
+        job_manager = JobManagerConfig(scheduler="htcondor", container="apptainer", sif_location=str(tmp_path))
+        (tmp_path / (CREST_IMAGE.replace("/", "_").replace(":", "_") + ".sif")).touch()
+        calc = CrestConfCalculator(task_def, khp_reaction, job_manager)
+        calc.set_scratch_dir(tmp_path / "task")
+
+        lines = calc.write_submission_script().read_text().splitlines()
+
+        assert lines[0] == "#!/bin/bash"
+        assert lines[1].startswith("#HTCONDOR ")
+        assert lines[-2] == "cd ."
+        assert lines[-1] == (f"env OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OMP_STACKSIZE={CREST_OMP_STACKSIZE} "
+                             "crest input.xyz --gfn2 -nozs -T 4 --chrg 0 --uhf 0 > crest_run.log 2> crest_run.err")
+        body = "\n".join(line for line in lines if not line.startswith("#"))
+        assert "apptainer" not in body and str(tmp_path) not in body
 
     def test_stack_is_well_below_the_image_default(self):
         """

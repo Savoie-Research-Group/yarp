@@ -362,3 +362,151 @@ class TestLocalScratch:
 
         assert calc._log_prefix() == ""
         assert calc._log_prefix("tsopt_run3") == ""
+
+
+# =====================================================================
+# HTCondor: the job is already inside the image
+# =====================================================================
+def htcondor_config(sif_dir, **kwargs):
+    return JobManagerConfig(scheduler="htcondor", container="apptainer", sif_location=str(sif_dir), **kwargs)
+
+
+def htcondor_calc(sif_dir, **kwargs):
+    calc = make_calc(htcondor_config(sif_dir, **kwargs), n_cpus=4, mem_per_cpu=2000, max_runtime="12:00:00")
+    calc.scratch_dir = Path(WORK)
+    return calc
+
+
+class TestHTCondorPrefix:
+    """No container command is written: only the environment and, for an entrypoint image, its runscript."""
+
+    @pytest.fixture
+    def sif_dir(self, tmp_path):
+        (tmp_path / "erm42_yarp_crest.sif").touch()
+        return tmp_path
+
+    def test_plain_command_has_no_prefix(self, sif_dir, run):
+        recorder = run()
+
+        assert htcondor_calc(sif_dir).get_container_prefix(HUB_IMAGE, WORK) == ""
+        assert recorder.calls == []  # nothing is pulled or inspected
+
+    def test_env_vars(self, sif_dir):
+        prefix = htcondor_calc(sif_dir).get_container_prefix(HUB_IMAGE, WORK, env_vars=ENV)
+
+        assert prefix == "env OMP_NUM_THREADS=4 MKL_NUM_THREADS=4"
+
+    def test_entrypoint_image_starts_its_runscript(self, sif_dir):
+        prefix = htcondor_calc(sif_dir).get_container_prefix(HUB_IMAGE, WORK, apptainer_run=True, env_vars=ENV)
+
+        assert prefix == "env OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 /.singularity.d/runscript"
+
+    def test_script_works_in_the_job_folder(self, sif_dir):
+        assert htcondor_calc(sif_dir).script_work_dir() == "."
+
+    def test_container_work_dir(self, sif_dir):
+        """Inner scripts reach the task dir through /work, or through HTCondor's own variable."""
+        sge = make_calc(JobManagerConfig(scheduler="sge", container="apptainer", queue="long"))
+
+        assert sge.container_work_dir() == "/work"
+        assert htcondor_calc(sif_dir).container_work_dir() == '"$_CONDOR_SCRATCH_DIR"'
+
+    def test_other_schedulers_work_in_the_task_dir(self):
+        calc = make_calc(JobManagerConfig(scheduler="sge", container="apptainer", queue="long"))
+        calc.scratch_dir = Path(WORK)
+
+        assert calc.script_work_dir() == WORK
+
+
+class TestHTCondorImage:
+    def test_default_is_the_sif_the_other_schedulers_use(self, tmp_path):
+        (tmp_path / "erm42_yarp_crest.sif").touch()
+        calc = htcondor_calc(tmp_path)
+        calc.get_container_prefix(HUB_IMAGE, WORK)
+
+        assert calc._htcondor_image == str(tmp_path / "erm42_yarp_crest.sif")
+
+    def test_prefix_is_put_in_front(self, tmp_path):
+        (tmp_path / "erm42_yarp_crest.sif").touch()
+        calc = htcondor_calc(tmp_path, htcondor_image_prefix="osdf://")
+        calc.get_container_prefix(HUB_IMAGE, WORK)
+
+        assert calc._htcondor_image == f"osdf://{tmp_path}/erm42_yarp_crest.sif"
+
+    def test_missing_image_is_an_error_not_a_pull(self, tmp_path, run):
+        recorder = run()
+
+        with pytest.raises(FileNotFoundError, match="does not pull images"):
+            htcondor_calc(tmp_path).get_container_prefix(HUB_IMAGE, WORK)
+        assert recorder.calls == []
+
+    def test_image_map_overrides_the_sif_name(self, tmp_path):
+        image = tmp_path / "crest.sif"
+        image.touch()
+        image_map = tmp_path / "path_to_container"
+        image_map.write_text(f"# name  path\n{HUB_IMAGE}  {image}   # CREST 3.0.2\n\norca_6.0.1.sif /elsewhere/orca.sif\n")
+        calc = htcondor_calc(tmp_path / "unused", htcondor_image_map=str(image_map), htcondor_image_prefix="osdf://")
+        calc.get_container_prefix(HUB_IMAGE, WORK)
+
+        assert calc._htcondor_image == f"osdf://{image}"
+
+    def test_image_missing_from_the_map_is_named(self, tmp_path):
+        image_map = tmp_path / "path_to_container"
+        image_map.write_text("erm42/yarp:pysis_xtb /images/pysis_xtb.sif\n")
+
+        with pytest.raises(FileNotFoundError, match=f"No image listed for '{HUB_IMAGE}'"):
+            htcondor_calc(tmp_path, htcondor_image_map=str(image_map)).get_container_prefix(HUB_IMAGE, WORK)
+
+    def test_url_in_the_map_is_not_checked_on_disk(self, tmp_path):
+        image_map = tmp_path / "path_to_container"
+        image_map.write_text(f"{HUB_IMAGE} osdf:///ospool/ap40/data/user/crest.sif\n")
+        calc = htcondor_calc(tmp_path, htcondor_image_map=str(image_map))
+        calc.get_container_prefix(HUB_IMAGE, WORK)
+
+        assert calc._htcondor_image == "osdf:///ospool/ap40/data/user/crest.sif"
+
+    def test_handoff_does_not_look_for_the_image_on_this_host(self, tmp_path):
+        """With a handoff folder the image lives on the machine that submits, not on this one."""
+        image_map = tmp_path / "path_to_container"
+        image_map.write_text(f"{HUB_IMAGE} /ospool/ap40/data/user/crest.sif\n")
+        calc = htcondor_calc(tmp_path, htcondor_image_map=str(image_map), htcondor_image_prefix="osdf://",
+                             htcondor_handoff_dir=str(tmp_path / "handoff"))
+        calc.get_container_prefix(HUB_IMAGE, WORK)
+
+        assert calc._htcondor_image == "osdf:///ospool/ap40/data/user/crest.sif"
+
+
+class TestHTCondorDirectives:
+    def _header(self, tmp_path, **kwargs):
+        (tmp_path / "erm42_yarp_crest.sif").touch()
+        calc = htcondor_calc(tmp_path, **kwargs)
+        calc.get_container_prefix(HUB_IMAGE, WORK)
+        f = io.StringIO()
+        calc.write_scheduler_headers(f)
+        return f.getvalue()
+
+    def test_header(self, tmp_path):
+        assert self._header(tmp_path, job_name="khp") == (
+            "#HTCONDOR batch_name = khp\n"
+            f'#HTCONDOR +SingularityImage = "{tmp_path}/erm42_yarp_crest.sif"\n'
+            "#HTCONDOR request_cpus = 4\n"
+            "#HTCONDOR request_memory = 8000 MB\n"
+            "#HTCONDOR request_disk = 4 GB\n"
+            "#HTCONDOR periodic_release = (NumHolds <= 2) && ((HoldReasonCode == 12) || (HoldReasonCode == 13)) "
+            "&& ((time() - EnteredCurrentStatus) > 600)\n"
+            "#HTCONDOR periodic_remove = ((JobStatus == 2) && ((time() - EnteredCurrentStatus) > 43200)) "
+            "|| ((JobStatus == 5) && ((time() - EnteredCurrentStatus) > 3600))\n"
+            "\n"
+        )
+
+    def test_disk_and_extra_lines(self, tmp_path):
+        header = self._header(tmp_path, htcondor_request_disk="10 GB",
+                              htcondor_extra_lines=['requirements = (Microarch >= "x86_64-v3")', '+ProjectName = "ND_Savoie"'])
+
+        assert "#HTCONDOR request_disk = 10 GB\n" in header
+        assert header.endswith('#HTCONDOR requirements = (Microarch >= "x86_64-v3")\n'
+                               '#HTCONDOR +ProjectName = "ND_Savoie"\n\n')
+
+    def test_header_before_the_image_is_known_is_an_error(self, tmp_path):
+        with pytest.raises(RuntimeError, match="get_container_prefix\\(\\) must be called before"):
+            htcondor_calc(tmp_path).write_scheduler_headers(io.StringIO())

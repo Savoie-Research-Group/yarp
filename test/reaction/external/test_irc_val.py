@@ -473,10 +473,12 @@ IRC_RUNS = {
     "orca": dict(
         cls=OrcaIRCValCalculator, lot="B3LYP def2-SVP",
         ok={"irc_1.inp": "", "irc_1.out": ORCA_IRC_LOG,
-            "irc_1_IRC_F.xyz": "", "irc_1_IRC_B.xyz": "", "irc_1.gbw": "", "irc_1.err": ""},
+            "irc_1_IRC_F.xyz": "", "irc_1_IRC_B.xyz": "", "irc_1.gbw": "", "irc_1.err": "",
+            "irc_1_IRC_Full_trj.xyz": "", "irc_1_IRC_F_trj.xyz": "", "irc_1_IRC_B_trj.xyz": ""},
         failed={"irc_2.inp": "", "irc_2.out": "ORCA finished by error termination in SCF\n",
                 "irc_2.err": "", "irc_2.gbw": ""},
-        cleaned={1: ["irc_1.inp", "irc_1.out", "irc_1_IRC_B.xyz", "irc_1_IRC_F.xyz"],
+        # the full path is kept; the two half-paths it is made of are not
+        cleaned={1: ["irc_1.inp", "irc_1.out", "irc_1_IRC_B.xyz", "irc_1_IRC_F.xyz", "irc_1_IRC_Full_trj.xyz"],
                  2: ["irc_2.inp", "irc_2.out"]},
     ),
 }
@@ -557,3 +559,49 @@ class TestInnerScriptLogs:
         for i in (1, 2):
             log = f"/nfs/irc_run{i}/" if staged else ""
             assert line.format(i=i, log=log) in lines
+
+
+class TestHTCondorOneJobPerRun:
+    """
+    Under HTCondor each irc_run{i} is its own job: an IRC over several
+    transition states in one job takes hours and starts from nothing when the
+    pool evicts it. Other schedulers keep the serial script (the tests above).
+    """
+
+    @pytest.mark.parametrize("cls, software, lot, sif_name, script, line", IRC_INNER_SCRIPTS)
+    def test_scripts(self, tmp_path, cls, software, lot, sif_name, script, line):
+        sif_dir = tmp_path / "sifs"
+        sif_dir.mkdir()
+        (sif_dir / sif_name).touch()
+        job_config = JobManagerConfig(scheduler="htcondor", container="apptainer", sif_location=str(sif_dir))
+        cfg = IRCValConfig(software=software, lot=lot, charge=0, multiplicity=1)
+        calc = cls(SimpleNamespace(config=cfg), make_rxn(lot, software, [1, 2]), job_config)
+        calc.set_scratch_dir(tmp_path / "SCRATCH" / "abc123_refine.irc_validation")
+        calc.generate_input()
+        calc.write_submission_script()
+
+        outer = (calc.scratch_dir / "submit_irc.sh").read_text().splitlines()
+        assert outer[-2] == "#HTCONDOR_SPLIT irc_run1 irc_run2"
+        assert outer[-1].endswith(f' bash "$_CONDOR_SCRATCH_DIR"/{script} "$1"')
+
+        inner = (calc.scratch_dir / script).read_text()
+        for i in (1, 2):
+            assert (f'if [ -z "$1" ] || [ "$1" = "{i}" ]; then\n'
+                    f"echo '--- Running IRC {i} ---'\n"
+                    f'cd "$_CONDOR_SCRATCH_DIR"/irc_run{i}\n') in inner
+            assert line.format(i=i, log="") + f"\necho '--- Finished IRC {i} ---'\nfi\n" in inner
+
+    @pytest.mark.parametrize("cls, software, lot, sif_name, script, line", IRC_INNER_SCRIPTS)
+    def test_other_schedulers_keep_the_serial_script(self, tmp_path, cls, software, lot, sif_name, script, line):
+        sif_dir = tmp_path / "sifs"
+        sif_dir.mkdir()
+        (sif_dir / sif_name).touch()
+        job_config = JobManagerConfig(scheduler="sge", container="apptainer", queue="long", sif_location=str(sif_dir))
+        cfg = IRCValConfig(software=software, lot=lot, charge=0, multiplicity=1)
+        calc = cls(SimpleNamespace(config=cfg), make_rxn(lot, software, [1, 2]), job_config)
+        calc.set_scratch_dir(tmp_path / "SCRATCH" / "abc123_refine.irc_validation")
+        calc.generate_input()
+        calc.write_submission_script()
+
+        text = (calc.scratch_dir / "submit_irc.sh").read_text() + (calc.scratch_dir / script).read_text()
+        assert "HTCONDOR" not in text and '"$1"' not in text and "\nfi\n" not in text

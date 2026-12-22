@@ -124,7 +124,7 @@ class InputParser:
         if "job_manager" not in initnode:
             raise ValueError("Missing required block! 'job_manager' must be provided!")
         jm_node = initnode.get("job_manager", {})
-        self.job_manager = self._parse_job_manager(jm_node)
+        self.job_manager, self.job_profiles = self._parse_job_manager(jm_node)
 
         # Enumeration configs
         enum_node = initnode.get("enumeration", {})
@@ -191,7 +191,9 @@ class InputParser:
         # Dynamically link inter-stage dependencies for path refinement
         self._link_refine_dependencies()
 
+        self._check_run_on()
         self._check_local_scratch()
+        self._check_htcondor_tasks()
 
     def __repr__(self):
         return pformat({
@@ -292,8 +294,51 @@ class InputParser:
         return self._build(InitalStructConfig, init_struct, "initial_structure")
 
     def _parse_job_manager(self, jm_node: dict) -> JobManagerConfig:
-        """Extracts job manager settings and returns a clean JobManagerConfig object."""
-        return self._build(JobManagerConfig, jm_node, "job_manager")
+        """
+        Extracts job manager settings: the default JobManagerConfig, and one
+        JobManagerConfig per entry of the optional `profiles` block.
+
+        A profile is a second place to run jobs (another scheduler, another
+        machine). A task block opts in with `run_on: <profile name>`; a block
+        without `run_on` uses the default job manager. A profile starts from
+        the default job manager's settings and overrides the keys it lists.
+        `max_active_jobs` cannot be set in a profile: the driver keeps one
+        count for the whole run.
+        """
+        jm_node = dict(jm_node) if isinstance(jm_node, dict) else {}
+        profile_nodes = jm_node.pop("profiles", None) or {}
+        default = self._build(JobManagerConfig, jm_node, "job_manager")
+
+        if not isinstance(profile_nodes, dict):
+            raise ValueError("Invalid 'job_manager' configuration in YAML: 'profiles' must map a profile name to its settings.")
+        profiles = {}
+        for name, node in profile_nodes.items():
+            path = f"job_manager.profiles.{name}"
+            if not isinstance(node, dict):
+                raise ValueError(f"Invalid '{path}' configuration in YAML: expected a block of settings.")
+            for key in ("max_active_jobs", "profiles"):
+                if key in node:
+                    raise ValueError(f"Invalid '{path}' configuration in YAML: '{key}' cannot be set in a profile.")
+            profiles[name] = self._build(JobManagerConfig, {**jm_node, **node}, path)
+        return default, profiles
+
+    def job_config_for(self, task_def) -> JobManagerConfig:
+        """The job manager settings a task runs under: its `run_on` profile, or the default."""
+        profile = getattr(task_def.config, "run_on", None)
+        return self.job_profiles[profile] if profile else self.job_manager
+
+    def _check_run_on(self):
+        """Every `run_on` must name a profile; a typo would otherwise fail deep inside a pass."""
+        for task_id, task_def in {**self.global_tasks, **self.pipeline_tasks}.items():
+            profile = task_def.config.run_on
+            if profile is None:
+                continue
+            if not isinstance(profile, str) or profile not in self.job_profiles:
+                defined = ", ".join(sorted(self.job_profiles)) or "none"
+                raise ValueError(
+                    f"Task '{task_id}' has 'run_on: {profile}', which is not a profile under "
+                    f"'job_manager' -> 'profiles' (defined: {defined})."
+                )
 
     def _parse_enum_config(self, enum_node: dict) -> EnumerationConfig:
         kwargs = dict(enum_node)
@@ -615,20 +660,59 @@ class InputParser:
         warning repeats there too.
         """
         all_tasks = {**self.global_tasks, **self.pipeline_tasks}
-        requested = [task_id for task_id, task_def in all_tasks.items()
-                     if task_def.config.use_local_scratch]
-        if not requested:
-            return
+        # Grouped by the scheduler each task actually runs under (its `run_on`
+        # profile or the default), since one run can now use several.
+        def requested_under(scheduler):
+            return [task_id for task_id, task_def in all_tasks.items()
+                    if task_def.config.use_local_scratch
+                    and self.job_config_for(task_def).scheduler == scheduler]
 
-        scheduler = self.job_manager.scheduler
-        if scheduler == "slurm":
+        requested = requested_under("slurm")
+        if requested:
             raise NotImplementedError(
                 f"'use_local_scratch' is not yet implemented for the 'slurm' scheduler; only 'sge' supports it. "
                 f"Requested by: {', '.join(requested)}"
             )
-        if scheduler == "local":
+        requested = requested_under("local")
+        if requested:
             print(f"WARNING: 'use_local_scratch' has no effect with the 'local' scheduler and is ignored for: "
                   f"{', '.join(requested)}")
+
+    # Task types whose job scripts run under the 'htcondor' scheduler. Not yet:
+    # the TS guess (its script has not been adapted) and ML prediction (it
+    # needs two images in one job).
+    HTCONDOR_TASK_TYPES = frozenset({
+        "reactant_pre_opt", "product_pre_opt",
+        "reactant_conformer", "product_conformer",
+        "reactant_optimization", "product_optimization",
+        "transition_state_optimization", "irc_validation",
+    })
+
+    def _check_htcondor_tasks(self):
+        """
+        For the tasks that run under the 'htcondor' scheduler (by default or
+        through their `run_on` profile), stop before the run starts if a task
+        cannot run there, instead of submitting jobs that can only fail.
+        `use_local_scratch` is refused too: an HTCondor job already runs in the
+        worker node's local scratch.
+        """
+        all_tasks = {task_id: task_def
+                     for task_id, task_def in {**self.global_tasks, **self.pipeline_tasks}.items()
+                     if self.job_config_for(task_def).scheduler == "htcondor"}
+        unsupported = [f"{task_id} ({task_def.task_type})" for task_id, task_def in all_tasks.items()
+                       if task_def.task_type not in self.HTCONDOR_TASK_TYPES]
+        if unsupported:
+            raise NotImplementedError(
+                f"The 'htcondor' scheduler does not support these tasks yet: {', '.join(unsupported)}. "
+                f"Supported task types: {', '.join(sorted(self.HTCONDOR_TASK_TYPES))}."
+            )
+
+        staged = [task_id for task_id, task_def in all_tasks.items() if task_def.config.use_local_scratch]
+        if staged:
+            raise ValueError(
+                f"'use_local_scratch' does not apply to the 'htcondor' scheduler (jobs already run in "
+                f"node-local scratch); remove it from: {', '.join(staged)}"
+            )
 
     def _normalize_keys(self, d: dict) -> dict:
         """Helper function to convert keys with spaces to underscores, and drop None values"""

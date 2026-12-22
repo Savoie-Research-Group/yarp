@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DMSO and MSIA to H2SO3 reaction network</title>
+<meta name="claude:search" content="Interactive reaction network graph of DFT-validated steps from DMSO and MSIA with OH, H2O and O2 towards sulfurous acid, H2SO3. Each species is one node labelled by SMILES and each reaction is a directed hyperedge labelled with its lowest activation free energy in kcal/mol. Hover or click to light up every reactant and product of a reaction, filter by barrier, and step through the routes to the target. Pan, zoom and drag nodes on a wide canvas with a details panel on the side.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: one working screen. Graph canvas fills the left, a fixed panel on the right holds filters, the
+   selection and the routes. Sulfur species flow top to bottom by generation; small molecules sit in two side bands. */
+:root {
+  --bg: #f4f6f8;            /* page and canvas */
+  --surface: #ffffff;       /* panel, nodes */
+  --ink: #16202b;
+  --muted: #5d6b7a;
+  --line: #d3dae2;
+  --start: #0f6e5c;         /* start species DMSO, MSIA */
+  --target: #b3401e;        /* H2SO3 */
+  --route: #d9730d;         /* selected route */
+  --warn: #8a6100;          /* species with no validated formation step */
+  --b0: #0e3d7e; --b1: #1b64be; --b2: #338ced; --b3: #6aabf1; --b4: #84b9f3;   /* barrier bins, low to high */
+  --font-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #11161c; --surface: #1a212a; --ink: #e6ebf0; --muted: #94a2b1; --line: #313b47;
+    --start: #4fc3aa; --target: #ff8a66; --route: #ffab4a; --warn: #d9a93a;
+    --b0: #b6d5f8; --b1: #84b9f3; --b2: #338ced; --b3: #2370cd; --b4: #1757ac;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #11161c; --surface: #1a212a; --ink: #e6ebf0; --muted: #94a2b1; --line: #313b47;
+  --start: #4fc3aa; --target: #ff8a66; --route: #ffab4a; --warn: #d9a93a;
+  --b0: #b6d5f8; --b1: #84b9f3; --b2: #338ced; --b3: #2370cd; --b4: #1757ac;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 14px/1.45 var(--font-body); display: flex; flex-direction: column; }
+header { padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--surface); display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: baseline; }
+h1 { font-size: 17px; font-weight: 600; margin: 0; text-wrap: balance; }
+header p { margin: 0; color: var(--muted); font-size: 13px; }
+header b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+main { flex: 1; min-height: 0; display: flex; }
+#stage { flex: 1; min-width: 0; position: relative; overflow: hidden; }
+#graph { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; user-select: none; }
+#graph.panning { cursor: grabbing; }
+aside { width: 370px; flex: none; border-left: 1px solid var(--line); background: var(--surface); overflow-y: auto; }
+aside section { padding: 12px 16px; border-bottom: 1px solid var(--line); }
+h2 { font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); margin: 0 0 8px; font-weight: 600; }
+.mono { font-family: var(--font-mono); }
+.num { font-variant-numeric: tabular-nums; }
+
+/* graph marks */
+.arm { fill: none; stroke-linecap: round; }
+.b0 { --c: var(--b0); } .b1 { --c: var(--b1); } .b2 { --c: var(--b2); } .b3 { --c: var(--b3); } .b4 { --c: var(--b4); }
+.arm { stroke: var(--c); stroke-width: 1.4; }
+.b0.arm { stroke-width: 2.4; } .b1.arm { stroke-width: 2; } .b2.arm { stroke-width: 1.6; }
+.head { fill: var(--c); stroke: none; }
+.arm.small { stroke-dasharray: 2 4; stroke-width: 1.2; }
+.arm.helper { stroke-dasharray: 1 5; }
+.small { opacity: 0; transition: opacity .12s; pointer-events: none; }
+.small-always .small { opacity: .3; }
+.small.hot, .small-always .small.hot { opacity: 1; }
+.jn .lab rect { fill: var(--surface); stroke: var(--c); stroke-width: 1.6; }
+.jn .lab { display: none; pointer-events: none; }
+.jn.hot .lab { display: block; }
+.jn .dot { fill: var(--c); stroke: var(--bg); stroke-width: 1.2; }
+.jn .hitc { fill: transparent; }
+.jn.route .dot { fill: var(--route); }
+.hit { fill: none; stroke: transparent; stroke-width: 11; pointer-events: stroke; cursor: pointer; }
+.ringc { fill: none; stroke: var(--muted); stroke-opacity: .45; stroke-width: 1.2; stroke-dasharray: 3 6; }
+.jn text { font: 500 10.5px var(--font-mono); fill: var(--ink); text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+.jn, .sp { cursor: pointer; }
+.jn.target .lab rect { stroke-width: 2.6; }
+.sp rect.box { fill: var(--surface); stroke: var(--muted); stroke-width: 1.2; }
+.sp text { fill: var(--ink); text-anchor: middle; pointer-events: none; }
+.sp .smi { font: 500 12px var(--font-mono); dominant-baseline: central; }
+.sp .nm { font: 600 9.5px var(--font-body); fill: var(--muted); dominant-baseline: central; letter-spacing: .03em; }
+.sp.start rect.box { stroke: var(--start); stroke-width: 2.6; }
+.sp.target rect.box { stroke: var(--target); stroke-width: 2.6; }
+.sp.start .nm { fill: var(--start); } .sp.target .nm { fill: var(--target); }
+.sp.partner rect.box, .sp.byproduct rect.box { stroke-dasharray: 5 3; }
+.sp.unreached rect.box { stroke: var(--warn); stroke-dasharray: 2 3; stroke-width: 1.8; }
+.sp.match rect.box { stroke: var(--route); stroke-width: 3; }
+.mol line { stroke: var(--ink); stroke-width: 1.3; stroke-linecap: round; }
+.mol text { font: 500 11px var(--font-body); fill: var(--ink); text-anchor: middle; dominant-baseline: central; }
+.mol rect { fill: var(--surface); }
+.band { font: 600 11px var(--font-body); fill: var(--muted); letter-spacing: .07em; text-transform: uppercase; }
+.focus .arm:not(.hot), .focus .head:not(.hot), .focus .jn:not(.hot) { opacity: .07; }
+.focus .small:not(.hot) { opacity: 0; }
+.focus .sp:not(.hot) { opacity: .22; }
+.arm.route, .jn.route .lab rect { stroke: var(--route); }
+.arm.route { stroke-width: 3; }
+.head.route { fill: var(--route); }
+.gone { display: none; }
+.sp.idle { opacity: .28; }
+.sp:focus-visible rect.box, .jn:focus-visible .dot { outline: 2px solid var(--route); outline-offset: 2px; }
+
+/* controls */
+.row { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+.row label { flex: 1; }
+input[type=range] { width: 100%; accent-color: var(--b1); }
+input[type=search] { width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); font: 13px var(--font-mono); }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.seg button { border: 0; background: transparent; color: var(--ink); padding: 4px 10px; font: 13px var(--font-body); cursor: pointer; }
+.seg button[aria-pressed=true] { background: var(--ink); color: var(--surface); }
+button:focus-visible, input:focus-visible, summary:focus-visible, .link:focus-visible { outline: 2px solid var(--route); outline-offset: 1px; }
+#zoom { position: absolute; left: 12px; bottom: 12px; display: flex; gap: 4px; }
+#zoom button { min-width: 32px; height: 32px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); font: 14px var(--font-body); cursor: pointer; padding: 0 8px; }
+#hint { position: absolute; left: 12px; top: 10px; color: var(--muted); font-size: 12px; pointer-events: none; max-width: 70%; }
+#tip { position: absolute; pointer-events: none; background: var(--ink); color: var(--surface); padding: 6px 9px; border-radius: 6px; font-size: 12px; max-width: 340px; display: none; z-index: 5; }
+#tip .mono { font-size: 11.5px; overflow-wrap: anywhere; }
+.legend { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; align-items: center; font-size: 12.5px; }
+.legend svg { display: block; }
+.ramp { display: flex; gap: 2px; margin-bottom: 2px; }
+.ramp span { flex: 1; text-align: center; font-size: 11px; color: var(--muted); border-top: 5px solid var(--c); padding-top: 3px; }
+#detail .eq { font: 12.5px var(--font-mono); overflow-wrap: anywhere; margin: 4px 0 8px; }
+#detail .big { font-size: 22px; font-weight: 600; }
+#detail dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 6px 0; }
+#detail dt { color: var(--muted); } #detail dd { margin: 0; }
+.link { color: inherit; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; cursor: pointer; background: none; border: 0; padding: 0; font: inherit; text-align: left; }
+.link:hover { text-decoration-color: var(--ink); }
+table { border-collapse: collapse; width: 100%; font-size: 12px; }
+th, td { text-align: left; padding: 3px 6px 3px 0; vertical-align: top; border-bottom: 1px solid var(--line); }
+th { color: var(--muted); font-weight: 500; }
+td.r, th.r { text-align: right; }
+.scroll { overflow-x: auto; }
+.list { list-style: none; margin: 4px 0 0; padding: 0; }
+.list li { display: flex; gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+.list .v { width: 44px; flex: none; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.route-btn { display: block; width: 100%; text-align: left; border: 1px solid var(--line); background: transparent; color: var(--ink); border-radius: 6px; padding: 6px 8px; margin: 0 0 6px; cursor: pointer; font: 12.5px var(--font-body); }
+.route-btn[aria-pressed=true] { border-color: var(--route); box-shadow: inset 3px 0 0 var(--route); }
+.route-btn .steps { font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+.pill { display: inline-block; border: 1px solid var(--line); border-radius: 99px; padding: 0 7px; font-size: 11px; color: var(--muted); }
+.pill.warn { border-color: var(--warn); color: var(--warn); }
+details summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
+details p, details li { font-size: 12.5px; color: var(--muted); margin: 6px 0; max-width: 65ch; }
+details ul { padding-left: 18px; margin: 6px 0; }
+@media (max-width: 760px) {
+  main { flex-direction: column; }
+  #stage { flex: none; height: 58%; }
+  aside { width: auto; flex: 1; border-left: 0; border-top: 1px solid var(--line); }
+}
+@media (prefers-reduced-motion: reduce) { .small { transition: none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>DMSO and MSIA to H<sub>2</sub>SO<sub>3</sub> reaction network</h1>
+  <p id="summary"></p>
+</header>
+<main>
+  <div id="stage">
+    <svg id="graph" role="img" aria-label="Reaction network from DMSO and MSIA to sulfurous acid. Species are nodes, reactions are directed hyperedges labelled with their lowest activation free energy."><g id="view"><g id="bands"></g><g id="arms"></g><g id="hits"></g><g id="junctions"></g><g id="nodes"></g></g></svg>
+    <div id="hint">Hover a line, its dot or a species to light up the reaction and show its barrier. Click to keep it selected. Drag to pan, scroll to zoom, drag a node to move it.</div>
+    <div id="zoom"><button id="zin" title="Zoom in" aria-label="Zoom in">+</button><button id="zout" title="Zoom out" aria-label="Zoom out">−</button><button id="zfit">Fit all</button><button id="zroute">Fit routes</button></div>
+    <div id="tip"></div>
+  </div>
+  <aside>
+    <section>
+      <h2>Show</h2>
+      <div class="row"><label for="cut">Barrier up to <b class="num" id="cutv"></b> kcal/mol</label><span class="num" id="cutn" style="color:var(--muted)"></span></div>
+      <input type="range" id="cut" min="0" max="150" step="1" value="150">
+      <div class="row"><input type="checkbox" id="onlyroutes"><label for="onlyroutes">Only reactions on a route to H<sub>2</sub>SO<sub>3</sub></label></div>
+      <div class="row"><input type="checkbox" id="smallalways"><label for="smallalways">Always draw links to co-reactants and sulfur-free products</label></div>
+      <div class="row"><label>Node label</label><span class="seg" id="style"><button data-v="smiles" aria-pressed="true">SMILES</button><button data-v="structure" aria-pressed="false">Structure</button></span></div>
+      <div class="row"><label>Theme</label><span class="seg" id="theme"><button data-v="light" aria-pressed="false">Light</button><button data-v="dark" aria-pressed="false">Dark</button></span></div>
+      <div class="row"><input type="search" id="find" placeholder="Find species: SMILES, name or formula" aria-label="Find species"></div>
+    </section>
+    <section>
+      <h2>Legend</h2>
+      <div style="font-size:12.5px;color:var(--muted);margin-bottom:4px">Lowest ΔG‡ of a reaction, kcal/mol</div>
+      <div class="ramp"><span class="b0">≤ 30</span><span class="b1">30–50</span><span class="b2">50–70</span><span class="b3">70–90</span><span class="b4">&gt; 90</span></div>
+      <div class="legend" style="margin-top:8px" id="legend"></div>
+    </section>
+    <section id="detail"></section>
+    <section>
+      <h2>Routes to H<sub>2</sub>SO<sub>3</sub></h2>
+      <div id="routes"></div>
+    </section>
+    <section>
+      <details><summary>How to read this graph</summary>
+        <ul>
+          <li>Each species is one node, however many reactions make or use it. The one exception is a co-reactant that is also formed (H<sub>2</sub>O): it has a second copy on the outer ring for the arrows that produce it. Triplet O<sub>2</sub> written as <span class="mono">[O][O]</span> or <span class="mono">O=O</span> is the same species.</li>
+          <li>Each reaction is one dot with a line from every reactant and an arrow to every product. They light up together, and the dot then shows the barrier.</li>
+          <li>The barrier is the lowest ΔG‡ found for that net change. A molecule that enters and leaves unchanged (H<sub>2</sub>O or O<sub>2</sub> that only assists) is a helper, drawn dotted. The other variants are listed when you select the reaction.</li>
+          <li>ΔG‡ and ΔG<sub>rxn</sub> are measured from the optimized reactant complex, not from separated molecules.</li>
+          <li id="ringnote"></li>
+          <li>Species with a dotted amber outline were explored as reactants, but no DFT-validated step forms them from DMSO or MSIA.</li>
+        </ul>
+        <p id="prov"></p>
+      </details>
+      <details><summary>Reference steps of Berndt et al. 2024</summary><div class="scroll"><table id="ref"></table></div></details>
+    </section>
+  </aside>
+</main>
+<script>
+const DATA = /*__DATA__*/null;
+</script>
+<script>
+"use strict";
+const SVGNS = "http://www.w3.org/2000/svg";
+const $ = id => document.getElementById(id);
+const el = (tag, attrs = {}, parent) => { const e = document.createElementNS(SVGNS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; };
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const f1 = v => v.toFixed(1);
+
+const S = new Map(DATA.species.map(s => [s.id, s]));
+const R = new Map(DATA.reactions.map(r => [r.id, r]));
+const NODE_H = DATA.meta.node_h, JW = 42, JH = 18, OUTER = DATA.meta.radii.length - 1;
+const bin = v => v <= 30 ? 0 : v <= 50 ? 1 : v <= 70 ? 2 : v <= 90 ? 3 : 4;
+const label = s => s.name || s.smiles;
+for (const s of S.values()) { s.kind = s.has_S ? s.role : (s.role === "partner" ? "partner" : "byproduct"); }
+const THEME_KEY = "rxnet-theme";
+
+/* ---------- node renderers. To use another picture of a molecule later, add a renderer here: it gets the species
+   record and its <g>, draws centred on 0,0 and returns the box size {w, h}. Any extra per-species data
+   (an image, 3D coordinates) can be added to the species records by build_graph.py. ---------- */
+const NODE_RENDERERS = {
+  smiles(s, g) {
+    if (s.name) { el("text", { class: "nm", y: -8 }, g).textContent = s.name; el("text", { class: "smi", y: 6 }, g).textContent = s.smiles; }
+    else el("text", { class: "smi", y: 0.5 }, g).textContent = s.smiles;
+    return { w: s.w, h: NODE_H };
+  },
+  structure(s, g) {
+    const d = s.depiction, K = 17, A = d.atoms;
+    const xs = A.map(a => a.x), ys = A.map(a => a.y);
+    const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+    const P = A.map(a => [(a.x - cx) * K, (a.y - cy) * K]);
+    const m = el("g", { class: "mol", transform: "translate(0,-5)" }, g);
+    const shown = a => a.el !== "C" || A.length === 1 || a.q || a.r;
+    for (const [i, j, o] of d.bonds) {
+      const [x1, y1] = P[i], [x2, y2] = P[j], L = Math.hypot(x2 - x1, y2 - y1) || 1, nx = -(y2 - y1) / L, ny = (x2 - x1) / L;
+      const offs = o === 2 ? [-1.8, 1.8] : o === 3 ? [-3, 0, 3] : [0];
+      for (const k of offs) el("line", { x1: x1 + nx * k, y1: y1 + ny * k, x2: x2 + nx * k, y2: y2 + ny * k }, m);
+    }
+    A.forEach((a, i) => {
+      if (!shown(a)) return;
+      const nb = d.bonds.filter(b => b[0] === i || b[1] === i).map(b => P[b[0] === i ? b[1] : b[0]][0]);
+      const hs = a.h ? "H" + (a.h > 1 ? a.h : "") : "", lefty = nb.length ? nb.every(x => x > P[i][0] + 2) : a.el !== "C";   // HO- on a left end
+      const txt = (lefty ? hs + a.el : a.el + hs) + (a.r ? "•" : "") + (a.q > 0 ? "+" : a.q < 0 ? "−" : "");
+      const w = txt.length * 6.6 + 3;
+      el("rect", { x: P[i][0] - w / 2, y: P[i][1] - 7, width: w, height: 14 }, m);
+      el("text", { x: P[i][0], y: P[i][1] + 0.5 }, m).textContent = txt;
+    });
+    const w = Math.max(Math.max(...xs) - Math.min(...xs), 0) * K + 44, h = Math.max(Math.max(...ys) - Math.min(...ys), 0) * K + 46;
+    el("text", { class: "nm", y: h / 2 - 9 }, g).textContent = s.name || s.formula;
+    return { w: Math.max(w, (s.name || s.formula).length * 6 + 14), h };
+  },
+};
+let nodeStyle = "smiles";
+
+/* ---------- build ---------- */
+const svg = $("graph"), view = $("view"), gArms = $("arms"), gHit = $("hits"), gJn = $("junctions"), gNodes = $("nodes"), gBands = $("bands");
+function drawNode(n) {
+  const g = n.g; g.replaceChildren();
+  const box = el("rect", { class: "box", rx: 7 }, g);
+  const { w, h } = NODE_RENDERERS[nodeStyle](n, g);
+  n.bw = w; n.bh = h;
+  box.setAttribute("x", -w / 2); box.setAttribute("y", -h / 2); box.setAttribute("width", w); box.setAttribute("height", h);
+}
+/* One node per species, with one exception asked for in the layout: a co-reactant that is also formed (H2O) gets a
+   second copy on the outer ring, which takes the product arrows. The copy shares everything else with its species. */
+const NODES = [];
+for (const s of S.values()) {
+  s.rx = []; NODES.push(s);
+  if (s.outer_angle != null) { s.copy = Object.assign(Object.create(s), { twin: s, ring: OUTER, angle: s.outer_angle, kind: "byproduct" }); NODES.push(s.copy); }
+}
+for (const n of NODES) {
+  n.g = el("g", { class: `sp ${n.kind}${n.reached === false ? " unreached" : ""}`, tabindex: 0, "data-s": n.id }, gNodes);
+  n.g.__n = n; n.arms = [];
+}
+for (const r of R.values()) {
+  r.b = bin(r.dG_act); r.bw = r.bh = 10;
+  r.arms = [];
+  const mk = (sid, role) => {
+    const s = S.get(sid), small = !s.has_S, node = role === "product" && s.copy ? s.copy : s;
+    const a = { r, s: node, role, small, path: el("path", { class: `arm b${r.b}${small ? " small" : ""}${role === "helper" ? " helper" : ""}` }, gArms) };
+    if (role === "product") a.head = el("path", { class: `head b${r.b}${small ? " small" : ""}` }, gArms);
+    if (!small) a.hit = el("path", { class: "hit", "data-r": r.id }, gHit);
+    r.arms.push(a); s.rx.push(r); node.arms.push(a);
+  };
+  r.reactants.forEach(id => mk(id, "reactant")); r.products.forEach(id => mk(id, "product")); r.helpers.forEach(id => mk(id, "helper"));
+  r.g = el("g", { class: `jn b${r.b}${r.forms_target ? " target" : ""}`, tabindex: 0, "data-r": r.id }, gJn);
+  el("circle", { class: "hitc", r: 10 }, r.g);
+  el("circle", { class: "dot", r: r.forms_target ? 5.5 : 4.2 }, r.g);
+  const lab = el("g", { class: "lab", transform: "translate(0,-17)" }, r.g);
+  el("rect", { x: -JW / 2, y: -JH / 2, width: JW, height: JH, rx: 9 }, lab);
+  el("text", { y: 0.5 }, lab).textContent = f1(r.dG_act);
+}
+
+/* ---------- geometry ---------- */
+function clip(cx, cy, w, h, tx, ty) {           // point where the line from a box centre towards (tx,ty) leaves the box
+  const dx = tx - cx, dy = ty - cy; if (!dx && !dy) return [cx, cy];
+  const k = Math.min(dx ? (w / 2) / Math.abs(dx) : Infinity, dy ? (h / 2) / Math.abs(dy) : Infinity, 1);
+  return [cx + dx * k, cy + dy * k];
+}
+const tri = (x, y, ang) => { const c = Math.cos(ang), s = Math.sin(ang), L = 10, W = 4.4; return `M${x},${y}L${x - L * c + W * s},${y - L * s - W * c}L${x - L * c - W * s},${y - L * s + W * c}Z`; };
+const unit = (x, y, fx, fy) => { const l = Math.hypot(x, y); if (l > 1) return [x / l, y / l]; const m = Math.hypot(fx, fy) || 1; return [fx / m, fy / m]; };
+/* Attachment points. Every line meets its node where the straight line to its reaction dot crosses the border;
+   lines that would land on the same spot are then spread along the border, in the same order. */
+const PORT_GAP = 9;
+function borderT(w, h, x, y) {                 // border point (relative to the box centre) -> distance along the border
+  const e = 0.01;
+  if (Math.abs(y + h / 2) < e) return x + w / 2;
+  if (Math.abs(x - w / 2) < e) return w + y + h / 2;
+  if (Math.abs(y - h / 2) < e) return w + h + w / 2 - x;
+  return 2 * w + h + h / 2 - y;
+}
+function borderXY(w, h, t) {
+  const P = 2 * (w + h); t = ((t % P) + P) % P;
+  if (t < w) return [t - w / 2, -h / 2];
+  if (t < w + h) return [w / 2, t - w - h / 2];
+  if (t < 2 * w + h) return [w / 2 - (t - w - h), h / 2];
+  return [-w / 2, h / 2 - (t - 2 * w - h)];
+}
+function ports(n) {
+  const w = n.bw + 4, h = n.bh + 4, P = 2 * (w + h), arms = n.arms;
+  if (!arms.length) return;
+  for (const a of arms) { const [x, y] = clip(n.x, n.y, w, h, a.r.x, a.r.y); a.t = borderT(w, h, x - n.x, y - n.y); }
+  const list = [...arms].sort((p, q) => p.t - q.t), m = list.length, gap = Math.min(PORT_GAP, P / m);
+  if (m * gap > P * 0.9) list.forEach((a, i) => a.t = list[0].t + i * P / m);
+  else {
+    let cut = 0, big = -1;                     // start after the widest empty stretch, so a cluster is never split
+    for (let i = 0; i < m; i++) { const g = (list[i].t - list[(i + m - 1) % m].t + P) % P || (m === 1 ? P : 0); if (g > big) { big = g; cut = i; } }
+    const seq = list.slice(cut).concat(list.slice(0, cut)), t = seq.map((a, i) => a.t + (i >= m - cut ? P : 0));
+    const f = [...t], k = [...t];
+    for (let i = 1; i < m; i++) f[i] = Math.max(f[i], f[i - 1] + gap);
+    for (let i = m - 2; i >= 0; i--) k[i] = Math.min(k[i], k[i + 1] - gap);
+    seq.forEach((a, i) => a.t = (f[i] + k[i]) / 2);
+  }
+  for (const a of arms) { const [x, y] = borderXY(w, h, a.t); a.px = n.x + x; a.py = n.y + y; }
+}
+/* A line runs straight where it meets its node (so an arrowhead sits square on it) and takes its bend at the
+   reaction dot, which it passes along the radius: reactants come in from the inside, products leave outward.
+   Exception: when a reactant and a product lie on the same side of the dot (both further in, or both further out,
+   as for a reaction between two species of one ring), the radial rule would bring the line in and send it back out
+   the same way, a cusp at the dot. Such a line passes the dot along the direction from the reactants to the products
+   of that side instead (for a reactant: from itself to those products; for a product: from those reactants to
+   itself), so reactant -> dot -> product is one curve. */
+const sideOf = (r, n) => Math.hypot(n.x, n.y) >= Math.hypot(r.x, r.y) ? 1 : -1;
+function through(r, a) {                       // unit direction in which line a passes the dot, or null: radial rule
+  const side = sideOf(r, a.s), out = a.role === "product";
+  let x = 0, y = 0, n = 0;
+  for (const b of r.arms) {                    // the species of the other role on the same side of the dot; not the
+    if (b.small || b.role === "helper" || (b.role === "product") === out || sideOf(r, b.s) !== side) continue;   // small molecules, whose lines are hidden at rest
+    x += b.s.x; y += b.s.y; n++;
+  }
+  if (!n) return null;
+  const dx = out ? a.s.x - x / n : x / n - a.s.x, dy = out ? a.s.y - y / n : y / n - a.s.y, l = Math.hypot(dx, dy);
+  return l > 1 ? [dx / l, dy / l] : null;
+}
+function drawArm(a) {
+  const r = a.r, n = a.s, dx = r.x - a.px, dy = r.y - a.py, L = Math.hypot(dx, dy) || 1, ux = dx / L, uy = dy / L;
+  const out = a.role === "product", side = sideOf(r, n), len = Math.min(L * 0.3, 55);
+  const th = a.role === "helper" ? null : through(r, a);
+  let cj;
+  if (th) cj = [r.x + th[0] * len * (out ? 1 : -1), r.y + th[1] * len * (out ? 1 : -1)];
+  else { const uj = unit(r.x, r.y, -ux, -uy); cj = [r.x + uj[0] * len * side, r.y + uj[1] * len * side]; }
+  const back = out ? 8 : 0;
+  const ex = a.px + ux * back, ey = a.py + uy * back, cn = [a.px + ux * L * 0.45, a.py + uy * L * 0.45];
+  const d = out ? `M${r.x},${r.y}C${cj[0]},${cj[1]} ${cn[0]},${cn[1]} ${ex},${ey}` : `M${ex},${ey}C${cn[0]},${cn[1]} ${cj[0]},${cj[1]} ${r.x},${r.y}`;
+  a.path.setAttribute("d", d); if (a.hit) a.hit.setAttribute("d", d);
+  if (a.head) a.head.setAttribute("d", tri(a.px, a.py, Math.atan2(-uy, -ux)));
+}
+function placeReaction(r) { r.g.setAttribute("transform", `translate(${r.x},${r.y})`); }
+/* Ports of the given nodes first, then every line of every reaction they take part in: the curve of a line at its
+   dot can depend on where the other species of the reaction are. */
+function redraw(nodes) {
+  const rs = new Set();
+  for (const n of nodes) { ports(n); for (const a of n.arms) rs.add(a.r); }
+  for (const r of rs) for (const a of r.arms) if (a.px != null) drawArm(a);
+}
+function placeNode(n) { n.g.setAttribute("transform", `translate(${n.x},${n.y})`); }
+/* Radial layout. The build script gives every species and reaction a ring and an angle; the ring radii are
+   scaled up here when the nodes are drawn as structures. */
+function layout() {
+  const k = nodeStyle === "structure" ? 1.45 : 1, RAD = DATA.meta.radii;
+  const radius = x => { const i = Math.min(Math.floor(x), RAD.length - 2); return (RAD[i] + (RAD[i + 1] - RAD[i]) * (x - i)) * k; };
+  for (const n of NODES) { drawNode(n); const r = radius(n.ring); n.x = r * Math.cos(n.angle); n.y = r * Math.sin(n.angle); placeNode(n); }
+  for (const r of R.values()) { const q = radius(r.ring); r.x = q * Math.cos(r.angle); r.y = q * Math.sin(r.angle); placeReaction(r); }
+  redraw(NODES);
+  gBands.replaceChildren();
+  RAD.forEach((_, i) => {
+    const q = radius(i); el("circle", { class: "ringc", r: q }, gBands);
+    if (i === 0) return;
+    const t = el("text", { class: "band", x: q * Math.SQRT1_2 + 10, y: -q * Math.SQRT1_2 - 10 }, gBands);
+    t.textContent = i === OUTER ? "Sulfur-free products" : `Ring ${i}`;
+  });
+}
+
+/* ---------- pan and zoom ---------- */
+const T = { x: 0, y: 0, k: 1 };
+const applyT = () => view.setAttribute("transform", `translate(${T.x},${T.y}) scale(${T.k})`);
+function fit(items) {
+  const xs = [], ys = [];
+  for (const o of items) { const w = (o.bw || JW) / 2, h = (o.bh || JH) / 2; xs.push(o.x - w, o.x + w); ys.push(o.y - h, o.y + h); }
+  const bb = svg.getBoundingClientRect(), pad = 36;
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  T.k = Math.min((bb.width - 2 * pad) / (x1 - x0), (bb.height - 2 * pad) / (y1 - y0), 1.6);
+  T.x = bb.width / 2 - T.k * (x0 + x1) / 2; T.y = bb.height / 2 - T.k * (y0 + y1) / 2; applyT();
+}
+const visibleItems = () => [...NODES.filter(s => !s.g.classList.contains("gone")), ...[...R.values()].filter(r => r.vis)];
+function routeItems() { const rs = [...R.values()].filter(r => r.on_route); return [...rs, ...rs.flatMap(r => [...r.reactants, ...r.products].map(id => S.get(id)).filter(s => s.has_S))]; }
+function zoomBy(f, cx, cy) {
+  const bb = svg.getBoundingClientRect(); cx ??= bb.width / 2; cy ??= bb.height / 2;
+  const k = Math.min(4, Math.max(0.08, T.k * f)); T.x = cx - (cx - T.x) * k / T.k; T.y = cy - (cy - T.y) * k / T.k; T.k = k; applyT();
+}
+svg.addEventListener("wheel", e => { e.preventDefault(); const bb = svg.getBoundingClientRect(); zoomBy(Math.exp(-e.deltaY * 0.0015), e.clientX - bb.left, e.clientY - bb.top); }, { passive: false });
+let drag = null;
+svg.addEventListener("pointerdown", e => {
+  const sp = e.target.closest(".sp"), jn = e.target.closest(".jn,.hit");
+  drag = { x: e.clientX, y: e.clientY, moved: false, obj: sp ? sp.__n : jn ? R.get(jn.dataset.r) : null, isS: !!sp };
+  svg.setPointerCapture(e.pointerId);
+});
+svg.addEventListener("pointermove", e => {
+  if (!drag) { hoverAt(e); return; }
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+  drag.moved = true; drag.x = e.clientX; drag.y = e.clientY; hideTip();
+  if (!drag.obj) { svg.classList.add("panning"); T.x += dx; T.y += dy; applyT(); return; }
+  drag.obj.x += dx / T.k; drag.obj.y += dy / T.k;
+  if (drag.isS) { placeNode(drag.obj); redraw([drag.obj]); } else { placeReaction(drag.obj); redraw(new Set(drag.obj.arms.map(a => a.s))); }
+});
+svg.addEventListener("pointerup", e => {
+  const d = drag; drag = null; svg.classList.remove("panning");
+  if (!d || d.moved) return;
+  if (d.obj) select(d.isS ? { s: d.obj.twin || d.obj } : { r: d.obj }); else select(null);
+});
+svg.addEventListener("pointerleave", () => { if (!drag) { hover = null; hideTip(); paint(); } });
+svg.addEventListener("keydown", e => {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  const sp = e.target.closest(".sp"), jn = e.target.closest(".jn");
+  if (sp || jn) { e.preventDefault(); select(sp ? { s: S.get(sp.dataset.s) } : { r: R.get(jn.dataset.r) }); }
+});
+$("zin").onclick = () => zoomBy(1.3); $("zout").onclick = () => zoomBy(1 / 1.3);
+$("zfit").onclick = () => fit(visibleItems()); $("zroute").onclick = () => fit(routeItems());
+
+/* ---------- focus: hover, selection, route ---------- */
+let hover = null, sel = null, route = null;
+const equation = (r, html) => {
+  const side = ids => ids.map(id => { const s = S.get(id); return html ? `<button class="link" data-s="${id}">${esc(label(s))}</button>` : label(s); }).join(" + ");
+  const help = r.helpers.length ? ` [${r.helpers.map(id => label(S.get(id))).join(", ")}] ` : " ";
+  return side(r.reactants) + help + "→ " + side(r.products);
+};
+function paint() {
+  const f = hover || sel;
+  const hotR = new Set(), hotS = new Set();
+  if (f && f.r) hotR.add(f.r);
+  else if (f && f.s) { for (const r of f.s.rx) if (r.vis) hotR.add(r); hotS.add(f.s); if (f.s.copy) hotS.add(f.s.copy); }
+  else if (route) for (const id of route.steps) hotR.add(R.get(id));
+  for (const r of hotR) for (const a of r.arms) hotS.add(a.s);
+  const on = hotR.size > 0 || hotS.size > 0;
+  svg.classList.toggle("focus", on);
+  const routeR = new Set(route ? route.steps : []);
+  for (const r of R.values()) {
+    const h = hotR.has(r), rt = routeR.has(r.id);
+    r.g.classList.toggle("hot", h); r.g.classList.toggle("route", rt);
+    for (const a of r.arms) { for (const e of [a.path, a.head]) if (e) { e.classList.toggle("hot", h); e.classList.toggle("route", rt); } }
+  }
+  for (const n of NODES) n.g.classList.toggle("hot", hotS.has(n));
+}
+const tip = $("tip");
+function hideTip() { tip.style.display = "none"; }
+function hoverAt(e) {
+  const sp = e.target.closest(".sp"), jn = e.target.closest(".jn,.hit");
+  const h = sp ? { s: S.get(sp.dataset.s) } : jn ? { r: R.get(jn.dataset.r) } : null;
+  if ((h && (h.s || h.r)) !== (hover && (hover.s || hover.r))) { hover = h; paint(); }
+  if (!h) return hideTip();
+  if (h.r) { const r = h.r; tip.innerHTML = `<div class="mono">${esc(equation(r))}</div>ΔG‡ <b>${f1(r.dG_act)}</b> · ΔG<sub>rxn</sub> ${f1(r.dG_rxn)} kcal/mol${r.variants.length > 1 ? ` · lowest of ${r.variants.length} variants` : ""}`; }
+  else { const s = h.s; tip.innerHTML = `<div class="mono">${esc(s.smiles)}</div>${esc([s.name, s.formula].filter(Boolean).join(" · "))} · formed by ${s.n_in}, used by ${s.n_out}`; }
+  const bb = $("stage").getBoundingClientRect(); tip.style.display = "block";
+  const x = e.clientX - bb.left + 14, y = e.clientY - bb.top + 14;
+  tip.style.left = Math.min(x, bb.width - tip.offsetWidth - 6) + "px"; tip.style.top = Math.min(y, bb.height - tip.offsetHeight - 6) + "px";
+}
+function select(x) { sel = x; if (x) setRoute(null, true); paint(); renderDetail(); }
+function centerOn(o) { const bb = svg.getBoundingClientRect(); if (T.k < 0.7) T.k = 0.9; T.x = bb.width / 2 - T.k * o.x; T.y = bb.height / 2 - T.k * o.y; applyT(); }
+
+/* ---------- side panel ---------- */
+const detail = $("detail");
+const rxLine = r => `<li><span class="v">${f1(r.dG_act)}</span><button class="link mono" data-r="${r.id}">${esc(equation(r))}</button></li>`;
+function renderDetail() {
+  if (!sel) {
+    detail.innerHTML = `<h2>Selection</h2><p style="color:var(--muted);margin:0">Nothing selected. Click a line or its dot for the reaction and its transition states, or a species for every reaction that forms or uses it.</p>`;
+    return;
+  }
+  if (sel.r) {
+    const r = sel.r;
+    const rows = r.variants.map(v => `<tr><td class="num">${v.row}</td><td class="mono">${esc(v.reactant)} → ${esc(v.product)}</td><td class="r num">${v.dG_act.toFixed(2)}</td><td class="r num">${v.dG_rxn.toFixed(2)}</td><td class="r num">${v.gxtb.toFixed(1)}</td><td class="num">d${v.depth} m${v.mult} ${esc(v.type)}</td></tr>`).join("");
+    const ts = r.variants.flatMap(v => v.ts.map(t => `<tr><td class="num">${v.row}</td><td class="r num">${t.dG_act.toFixed(2)}</td><td class="r num">${t.imag.toFixed(0)}</td><td>${esc(t.kind)}</td><td class="mono">${esc(t.run)} / ${esc(t.hash)} / TS ${t.ts}</td></tr>`)).join("");
+    detail.innerHTML = `<h2>Reaction</h2><div class="eq">${equation(r, true)}</div>
+      <div><span class="big num">${f1(r.dG_act)}</span> kcal/mol lowest ΔG‡</div>
+      <dl><dt>ΔG<sub>rxn</sub></dt><dd class="num">${r.dG_rxn.toFixed(2)} kcal/mol</dd>
+      <dt>Helper</dt><dd>${r.helpers.length ? r.helpers.map(id => esc(label(S.get(id)))).join(", ") + " (enters and leaves unchanged)" : "none"}</dd>
+      <dt>Status</dt><dd>${r.forms_target ? '<span class="pill">forms H2SO3</span> ' : ""}${r.on_route ? '<span class="pill">on a route</span> ' : ""}${r.reached ? "" : '<span class="pill warn">reactant has no validated formation step</span>'}${!r.forms_target && !r.on_route && r.reached ? "validated, not on a route" : ""}</dd></dl>
+      <div class="scroll"><table><tr><th>Row</th><th>Reactant state → product state</th><th class="r">ΔG‡</th><th class="r">ΔG<sub>rxn</sub></th><th class="r">g-xTB</th><th>Found</th></tr>${rows}</table></div>
+      <div class="scroll" style="margin-top:10px"><table><tr><th>Row</th><th class="r">ΔG‡</th><th class="r">imag cm⁻¹</th><th>IRC</th><th>run / reaction / TS</th></tr>${ts}</table></div>`;
+  } else {
+    const s = sel.s, vis = s.rx.filter(r => r.vis);
+    const made = vis.filter(r => r.products.includes(s.id)), used = vis.filter(r => r.reactants.includes(s.id)), helps = vis.filter(r => r.helpers.includes(s.id));
+    const kind = { start: "start species", target: "target", partner: "co-reactant", byproduct: "sulfur-free product", species: "intermediate" }[s.kind];
+    detail.innerHTML = `<h2>Species</h2><div class="eq">${esc(s.smiles)}</div>
+      ${s.draw_smiles ? `<p style="margin:0 0 6px;color:var(--muted);font-size:12.5px">Structure drawn as <span class="mono">${esc(s.draw_smiles)}</span>: same atoms and bonds, electrons placed the conventional way.</p>` : ""}
+      <svg id="molpic" width="150" height="90" style="display:block;margin:0 0 6px"></svg>
+      <dl><dt>Name</dt><dd>${esc(s.name || "none given")}</dd><dt>Formula</dt><dd>${esc(s.formula)}</dd><dt>Role</dt><dd>${kind}${s.generation != null ? `, generation ${s.generation}${s.ring !== s.generation ? `, drawn on ring ${s.ring}` : ""}` : ""}${s.copy ? ", also formed: second copy on the outer ring" : ""}</dd></dl>
+      ${s.reached === false ? '<p><span class="pill warn">no validated formation step</span> Explored as a reactant from the low-level search. No DFT-validated reaction in this table forms it from DMSO or MSIA.</p>' : ""}
+      <div style="color:var(--muted)">Formed by ${made.length}</div><ul class="list">${made.map(rxLine).join("")}</ul>
+      <div style="color:var(--muted);margin-top:8px">Used by ${used.length}</div><ul class="list">${used.map(rxLine).join("")}</ul>
+      ${helps.length ? `<div style="color:var(--muted);margin-top:8px">Assists ${helps.length}</div><ul class="list">${helps.map(rxLine).join("")}</ul>` : ""}`;
+    const pic = $("molpic"), g = el("g", { transform: "translate(75,45)" }, pic);
+    const size = NODE_RENDERERS.structure(s, g); pic.setAttribute("height", Math.max(60, size.h)); g.setAttribute("transform", `translate(75,${Math.max(60, size.h) / 2})`); g.querySelector(".nm").remove();
+  }
+}
+document.querySelector("aside").addEventListener("click", e => {
+  const b = e.target.closest("[data-s],[data-r]"); if (!b) return;
+  const x = b.dataset.s ? { s: S.get(b.dataset.s) } : { r: R.get(b.dataset.r) };
+  select(x); centerOn(x.s || x.r);
+});
+const routesBox = $("routes");
+DATA.routes.forEach((rt, i) => {
+  const b = document.createElement("button"); b.className = "route-btn"; b.setAttribute("aria-pressed", "false");
+  b.innerHTML = `<b>${i + 1}. From ${esc(rt.start)}</b>, ${rt.steps.length} steps, highest ΔG‡ <b class="num">${f1(rt.max_dG_act)}</b><div class="steps">${rt.steps.map(id => { const r = R.get(id); return esc(equation(r)) + " (" + f1(r.dG_act) + ")"; }).join("<br>")}</div>`;
+  b.onclick = () => setRoute(route === rt ? null : rt);
+  rt.btn = b; routesBox.appendChild(b);
+});
+function setRoute(rt, quiet) {
+  route = rt; for (const x of DATA.routes) x.btn.setAttribute("aria-pressed", x === rt);
+  if (quiet) return;
+  sel = null; renderDetail(); paint();
+  if (rt) { const rs = rt.steps.map(id => R.get(id)); fit([...rs, ...rs.flatMap(r => r.arms.filter(a => !a.small).map(a => a.s))]); }
+}
+
+/* ---------- filters ---------- */
+const cut = $("cut");
+function applyFilters() {
+  const c = +cut.value, only = $("onlyroutes").checked; let n = 0;
+  for (const r of R.values()) {
+    r.vis = r.dG_act <= c && (!only || r.on_route); if (r.vis) n++;
+    r.g.classList.toggle("gone", !r.vis);
+    for (const a of r.arms) for (const e of [a.path, a.head, a.hit]) if (e) e.classList.toggle("gone", !r.vis);
+  }
+  const liveN = new Set(); for (const r of R.values()) if (r.vis) for (const a of r.arms) liveN.add(a.s);
+  for (const n of NODES) { const live = liveN.has(n); n.g.classList.toggle("idle", !live && !only); n.g.classList.toggle("gone", !live && only); }
+  $("cutv").textContent = c; $("cutn").textContent = `${n} of ${R.size} reactions`;
+  if (sel && sel.r && !sel.r.vis) sel = null;
+  paint(); renderDetail();
+}
+cut.oninput = applyFilters; $("onlyroutes").onchange = () => { applyFilters(); fit(visibleItems()); };
+$("smallalways").onchange = e => svg.classList.toggle("small-always", e.target.checked);
+$("style").onclick = e => {
+  const b = e.target.closest("button"); if (!b) return;
+  nodeStyle = b.dataset.v; for (const x of $("style").children) x.setAttribute("aria-pressed", x === b);
+  layout(); fit(visibleItems());
+};
+$("find").oninput = e => {
+  const q = e.target.value.trim().toLowerCase(); let first = null;
+  for (const s of NODES) {
+    const m = q && [s.smiles, s.name, s.formula].some(t => t.toLowerCase().includes(q));
+    s.g.classList.toggle("match", !!m); if (m && !first) first = s;
+  }
+  if (first) centerOn(first);
+};
+
+/* ---------- static text ---------- */
+const best = DATA.routes[0];
+$("summary").innerHTML = `<b>${S.size}</b> species · <b>${R.size}</b> reactions from ${DATA.meta.n_rows} DFT-IRC validated rows · <b>${DATA.routes.length}</b> routes to H<sub>2</sub>SO<sub>3</sub>, lowest with highest ΔG‡ <b>${f1(best.max_dG_act)}</b> kcal/mol from ${esc(best.start)}`;
+$("prov").textContent = `Source: pathways.txt and pathways_all_ts.txt. ${DATA.meta.written} ${DATA.meta.level}`;
+$("ref").innerHTML = "<tr><th>Step</th><th>g-xTB IRC</th><th>DFT IRC</th></tr>" + DATA.reference_steps.map(s => `<tr><td class="mono">${esc(s.step)}</td><td>${esc(s.low)}</td><td>${esc(s.dft)}</td></tr>`).join("");
+const sw = (cls, dash, col) => `<svg width="46" height="20"><rect x="2" y="3" width="42" height="14" rx="5" fill="none" stroke="${col}" stroke-width="${cls}" stroke-dasharray="${dash}"/></svg>`;
+$("legend").innerHTML =
+  sw(2.6, "", "var(--start)") + "<span>Start species: DMSO, MSIA</span>" +
+  sw(2.6, "", "var(--target)") + "<span>Target: H<sub>2</sub>SO<sub>3</sub></span>" +
+  sw(1.2, "", "var(--muted)") + "<span>Sulfur intermediate</span>" +
+  sw(1.8, "2 3", "var(--warn)") + "<span>No validated step forms it from DMSO or MSIA</span>" +
+  sw(1.2, "5 3", "var(--muted)") + "<span>Co-reactant (centre) or sulfur-free product (outer ring)</span>" +
+  `<svg width="46" height="20"><path d="M3,10H38" stroke="var(--b1)" stroke-width="2" fill="none"/><path d="M44,10l-9,-4v8z" fill="var(--b1)"/><circle cx="19" cy="10" r="4.2" fill="var(--b1)" stroke="var(--bg)"/></svg><span>Reaction: lines in, dot, arrows out. Hover for its ΔG‡</span>` +
+  `<svg width="46" height="20"><line x1="3" y1="10" x2="43" y2="10" stroke="var(--route)" stroke-width="3"/></svg><span>Selected route</span>`;
+
+addEventListener("claude:export", e => e.detail.setRows("#routes", DATA.reactions.map(r => ({ Reaction: equation(r), "dG_act (kcal/mol)": r.dG_act, "dG_rxn (kcal/mol)": r.dG_rxn, "On a route": r.on_route ? "yes" : "no", Variants: r.variants.length }))));
+
+const M = DATA.meta;
+$("ringnote").textContent = `Rings run outward from the start species. A sulfur species sits on the ring of its generation (the fewest validated steps from DMSO or MSIA) unless another ring leaves fewer arrows pointing inward: ${M.moved_species} species were moved for that. ${M.inward_links} of the sulfur-to-sulfur links still point inward and ${M.same_ring_links} run along a ring.`;
+function setTheme(t, save) {
+  document.documentElement.dataset.theme = t;
+  for (const b of $("theme").children) b.setAttribute("aria-pressed", b.dataset.v === t);
+  if (save) try { localStorage.setItem(THEME_KEY, t); } catch (e) {}
+}
+let saved = null; try { saved = localStorage.getItem(THEME_KEY); } catch (e) {}
+setTheme(saved || document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+$("theme").onclick = e => { const b = e.target.closest("button"); if (b) setTheme(b.dataset.v, true); };
+layout(); applyFilters(); fit(visibleItems());
+addEventListener("resize", () => {});
+</script>
+</body>
+</html>

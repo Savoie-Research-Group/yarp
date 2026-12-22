@@ -117,6 +117,31 @@ def is_failed(rxn_meta: dict) -> bool:
     return bool(rxn_meta.get("failed"))
 
 
+def removed_runs_of(manager, meta: dict) -> list:
+    """
+    The runs of a finished task whose job the scheduler removed, so that they
+    returned no output: run folder names, or ["job"] for a task that is one
+    job. [] when nothing was removed, and for schedulers that cannot tell.
+    """
+    removed = manager.removed_runs(meta.get("scratch_dir"), meta.get("job_id"))
+    return list(removed) if isinstance(removed, (list, tuple)) else []
+
+
+def removal_record(manager, job_id, removed) -> dict:
+    """One entry of a task's `removed_runs` history: which job, which runs, and who reported it."""
+    record = {"job_id": job_id, "runs": removed}
+    source = getattr(manager, "last_removed_source", None)
+    if isinstance(source, str):
+        record["reported_by"] = source
+    return record
+
+
+def auto_rerun_limit(job_config) -> int:
+    """How many times a task's removed jobs are submitted again without being asked (`htcondor_auto_rerun`)."""
+    limit = getattr(job_config, "htcondor_auto_rerun", 0)
+    return limit if isinstance(limit, int) and not isinstance(limit, bool) else 0
+
+
 def load_state(work_dir: Path):
     """
     Load in status tracker and reaction objects from working directory
@@ -240,6 +265,24 @@ def _progress_pass(work_dir: Path):
     max_active_jobs = config.job_manager.max_active_jobs
 
     job_manager = get_job_manager(scheduler)
+
+    # A task block with `run_on: <profile>` runs under that job_manager profile
+    # instead of the default: its own settings for the job script, and its own
+    # manager to submit and poll with.
+    profile_managers = {}
+
+    def job_config_for(task_def):
+        profile = getattr(task_def.config, "run_on", None)
+        return config.job_profiles[profile] if isinstance(profile, str) else config.job_manager
+
+    def manager_for(task_def):
+        profile = getattr(task_def.config, "run_on", None)
+        if not isinstance(profile, str):
+            return job_manager
+        if profile not in profile_managers:
+            job_config = config.job_profiles[profile]
+            profile_managers[profile] = get_job_manager(job_config.scheduler, job_config)
+        return profile_managers[profile]
 
     print(f"Jobs will be run using '{scheduler}' scheduler and '{container_runner}' containers.")
     print(f"Max active jobs allowed: {max_active_jobs}")
@@ -391,12 +434,12 @@ def _progress_pass(work_dir: Path):
         if g_meta["status"] == "submitted":
             task_def = config.global_tasks[g_task_id]
 
-            calc = get_calculator(task_def, reactions, config.job_manager)
+            calc = get_calculator(task_def, reactions, job_config_for(task_def))
 
             if g_meta["scratch_dir"]:
                 calc.set_scratch_dir(Path(g_meta["scratch_dir"]))
 
-            if not job_manager.is_running(g_meta["job_id"]):
+            if not manager_for(task_def).is_running(g_meta["job_id"]):
                 if calc.check_output():
                     print(f" * Global Task '{g_task_id}' finished successfully!")
                     g_meta["status"] = "terminated_normally"
@@ -419,17 +462,37 @@ def _progress_pass(work_dir: Path):
         for task_id, meta in rxn_meta["tasks"].items():
             if meta["status"] == "submitted":
                 task_def = config.pipeline_tasks[task_id]
-                calc = get_calculator(task_def, rxn_obj, config.job_manager)
+                calc = get_calculator(task_def, rxn_obj, job_config_for(task_def))
 
                 if meta["scratch_dir"]:
                     calc.set_scratch_dir(Path(meta["scratch_dir"]))
 
-                if job_manager.is_running(meta["job_id"]):
+                if manager_for(task_def).is_running(meta["job_id"]):
                     # Job is still going, add it to our tally!
                     print(f"   * [{rxn_hash}] \tTask '{task_id}' is still running. Come back later...")
                     active_jobs += 1
                 else:
                     # Job finished! Time to process it.
+                    # First: did the scheduler remove it (or some of its runs)?
+                    # Such a job returns nothing, so submit it again before judging the output.
+                    removed = removed_runs_of(manager_for(task_def), meta)
+                    if removed and meta.get("auto_reruns", 0) < auto_rerun_limit(job_config_for(task_def)):
+                        old_job = meta["job_id"]
+                        meta["job_id"] = manager_for(task_def).resubmit_removed(meta["scratch_dir"], removed)
+                        meta["auto_reruns"] = meta.get("auto_reruns", 0) + 1
+                        meta.setdefault("removed_runs", []).append(removal_record(manager_for(task_def), old_job, removed))
+                        print(f"   * [{rxn_hash}] \tTask '{task_id}': the scheduler removed {', '.join(removed)} "
+                              f"and nothing came back (reported by: {meta['removed_runs'][-1].get('reported_by', 'unknown')}). "
+                              f"Submitted again (automatic rerun {meta['auto_reruns']}).")
+                        active_jobs += 1
+                        continue
+                    if removed:
+                        # No rerun left: keep what was lost for the record and for reports.
+                        meta.setdefault("removed_runs", []).append(removal_record(manager_for(task_def), meta["job_id"], removed))
+                        meta["lost_runs"] = removed
+                    else:
+                        meta.pop("lost_runs", None)
+
                     print(f"   * [{rxn_hash}] \tTask '{task_id}' finished running. Checking output...")
                     if calc.check_output():
                         if calc.scrape_data():
@@ -465,6 +528,9 @@ def _progress_pass(work_dir: Path):
                     else:
                         meta["status"] = "finished_with_error"
                         meta["error_log"] = "Output validation failed."
+                        if removed:
+                            meta["error_log"] = (f"Removed by the scheduler, no output returned ({', '.join(removed)}); "
+                                                 f"automatic reruns done: {meta.get('auto_reruns', 0)}.")
                         failed_rxns[rxn_hash] = rxn_obj
                         print(f"   * [{rxn_hash}] \tTask '{task_id}' failed output validation.")
  
@@ -564,7 +630,7 @@ def _progress_pass(work_dir: Path):
         if g_meta["status"] == "ready":
 
             task_def = config.global_tasks[g_task_id]
-            calc = get_calculator(task_def, reactions, config.job_manager)
+            calc = get_calculator(task_def, reactions, job_config_for(task_def))
 
             scratch_path = work_dir / "SCRATCH" / f"GLOBAL_{g_task_id}"
             calc.set_scratch_dir(scratch_path)
@@ -584,7 +650,7 @@ def _progress_pass(work_dir: Path):
 
             script_path = calc.write_submission_script()
 
-            job_id = job_manager.submit(script_path)
+            job_id = manager_for(task_def).submit(script_path)
 
             if job_id:
                 g_meta["status"] = "submitted"
@@ -640,7 +706,7 @@ def _progress_pass(work_dir: Path):
                     task_def = dataclasses.replace(
                         task_def, config=dataclasses.replace(task_def.config, seed=meta["seed"]))
 
-                calc = get_calculator(task_def, rxn_obj, config.job_manager)
+                calc = get_calculator(task_def, rxn_obj, job_config_for(task_def))
 
                 scratch_path = work_dir / "SCRATCH" / f"{rxn_hash}_{task_id}"
                 calc.set_scratch_dir(scratch_path)
@@ -670,7 +736,7 @@ def _progress_pass(work_dir: Path):
 
                 script_path = calc.write_submission_script()
 
-                job_id = job_manager.submit(script_path)
+                job_id = manager_for(task_def).submit(script_path)
 
                 if job_id:
                     meta["status"] = "submitted"

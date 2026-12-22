@@ -101,6 +101,28 @@ class JobManagerConfig:
     # Node-local scratch root for tasks with use_local_scratch on. Written into
     # the job script as-is, so shell variables expand on the compute node.
     local_scratch_dir: str = "$TMPDIR"
+    # --- HTCondor only (scheduler: htcondor); ignored by every other scheduler ---
+    # Text file mapping a YARP image name to the image file HTCondor should run
+    # the job in, one "<image name> <path>" pair per line. Without it, the image
+    # is the same <sif_location>/<name>.sif the other schedulers use.
+    htcondor_image_map: Optional[str] = None
+    # Put in front of the image path, e.g. "osdf://" on the OSPool, where worker
+    # nodes fetch images through OSDF rather than from a shared filesystem.
+    htcondor_image_prefix: str = ""
+    htcondor_request_disk: str = "4 GB"
+    # Raw submit-file lines added to every job, for what is specific to one
+    # pool: e.g. 'requirements = (Microarch >= "x86_64-v3")' or '+ProjectName = "..."'.
+    htcondor_extra_lines: List[str] = field(default_factory=list)
+    # Set when the HTCondor pool cannot be reached from the host YARP runs on.
+    # YARP then does not call condor_submit: it leaves a ticket for each job in
+    # this folder and waits for an external dispatcher to run the job on the
+    # pool and bring the task folder back (see HTCondorHandoffJobManager).
+    htcondor_handoff_dir: Optional[str] = None
+    # How many times the driver submits again, by itself, the jobs of a task
+    # that HTCondor removed (over `max_runtime`, or held too long). A removed
+    # job returns no output, so it cannot be told apart from a stalled one; one
+    # more try on another worker node settles most cases. 0 turns this off.
+    htcondor_auto_rerun: int = 1
 
     def __post_init__(self):
         # Normalize inputs for easier checking
@@ -122,8 +144,8 @@ class JobManagerConfig:
             self.sif_location = str(base_repo_path / "containers")
 
         # Sanity Checks
-        if self.scheduler not in ["local", "sge", "slurm"]:
-            raise ValueError(f"Invalid 'scheduler' entered: '{self.scheduler}'. Valid options are 'local', 'sge', and 'slurm'")
+        if self.scheduler not in ["local", "sge", "slurm", "htcondor"]:
+            raise ValueError(f"Invalid 'scheduler' entered: '{self.scheduler}'. Valid options are 'local', 'sge', 'slurm', and 'htcondor'")
         if self.container not in ["apptainer", "docker", 'singularity']:
             raise ValueError(f"Invalid 'container' entered: '{self.container}'. Valid options are 'apptainer', 'singularity', and 'docker'")
         if self.scheduler in ["sge", "slurm"] and not self.queue:
@@ -137,6 +159,28 @@ class JobManagerConfig:
             raise ValueError("Please provide a valid string value to 'module_container'")
         if not isinstance(self.local_scratch_dir, str) or not self.local_scratch_dir.strip():
             raise ValueError("Please provide a valid string value to 'local_scratch_dir'")
+
+        # HTCondor starts the job inside the image itself, and it can only do
+        # that with a .sif file, so there is no Docker route.
+        if self.scheduler == "htcondor" and self.container == "docker":
+            raise ValueError("The 'htcondor' scheduler runs each job inside a .sif image; set 'container' to 'apptainer' or 'singularity'.")
+        if self.htcondor_image_map is not None and not isinstance(self.htcondor_image_map, str):
+            raise ValueError("Please provide a valid string value to 'htcondor_image_map'")
+        if self.htcondor_handoff_dir is not None and (not isinstance(self.htcondor_handoff_dir, str)
+                                                      or not self.htcondor_handoff_dir.strip()):
+            raise ValueError("Please provide a valid string value to 'htcondor_handoff_dir'")
+        if self.htcondor_handoff_dir and self.scheduler != "htcondor":
+            raise ValueError("'htcondor_handoff_dir' only applies to the 'htcondor' scheduler.")
+        if not isinstance(self.htcondor_image_prefix, str):
+            raise ValueError("Please provide a valid string value to 'htcondor_image_prefix'")
+        if not isinstance(self.htcondor_request_disk, str) or not self.htcondor_request_disk.strip():
+            raise ValueError("Please provide a valid string value to 'htcondor_request_disk' (e.g. '4 GB')")
+        if isinstance(self.htcondor_auto_rerun, bool) or not isinstance(self.htcondor_auto_rerun, int) \
+                or self.htcondor_auto_rerun < 0:
+            raise ValueError("Please provide a whole number, 0 or more, to 'htcondor_auto_rerun'")
+        if (not isinstance(self.htcondor_extra_lines, list)
+                or not all(isinstance(line, str) for line in self.htcondor_extra_lines)):
+            raise ValueError("Please provide a list of strings to 'htcondor_extra_lines'")
 
 @dataclass
 class PropertyFilterConfig:
@@ -256,6 +300,8 @@ class MLPropConfig:
     mem_per_cpu: int = 1000
     max_runtime: str = "01:00:00"
     use_local_scratch: bool = False
+    # Name of the job_manager profile this block's jobs run under; None = the default job manager.
+    run_on: Optional[str] = None
 
     def __post_init__(self):
         if not self.model:
@@ -294,6 +340,8 @@ class ConformerConfig:
     mem_per_cpu: int = 4000
     max_runtime: str = "01:00:00"
     use_local_scratch: bool = False
+    # Name of the job_manager profile this block's jobs run under; None = the default job manager.
+    run_on: Optional[str] = None
     seed: Optional[int] = 42
 
     def __post_init__(self):
@@ -387,6 +435,8 @@ class TSGuessConfig:
     mem_per_cpu: int = 4000
     max_runtime: str = "01:00:00"
     use_local_scratch: bool = False
+    # Name of the job_manager profile this block's jobs run under; None = the default job manager.
+    run_on: Optional[str] = None
     # Leave a failed run's files in place instead of cleaning them up. Only
     # tasks with several runs clean up after a partial failure; a task that
     # fails outright is never cleaned up.
@@ -469,6 +519,8 @@ class PreOptConfig:
     mem_per_cpu: int = 4000
     max_runtime: str = "01:00:00"
     use_local_scratch: bool = False
+    # Name of the job_manager profile this block's jobs run under; None = the default job manager.
+    run_on: Optional[str] = None
 
     def __post_init__(self):
         if self.software not in ['pysisyphus']:
@@ -522,6 +574,8 @@ class RPOptConfig:
     mem_per_cpu: int = 4000
     max_runtime: str = "01:00:00"
     use_local_scratch: bool = False
+    # Name of the job_manager profile this block's jobs run under; None = the default job manager.
+    run_on: Optional[str] = None
 
     def __post_init__(self):
         if self.charge == None:
@@ -577,6 +631,8 @@ class TSOptConfig:
     mem_per_cpu: int = 4000
     max_runtime: str = "01:00:00"
     use_local_scratch: bool = False
+    # Name of the job_manager profile this block's jobs run under; None = the default job manager.
+    run_on: Optional[str] = None
     # Leave a failed run's files in place instead of cleaning them up. Only
     # tasks with several runs clean up after a partial failure; a task that
     # fails outright is never cleaned up.
@@ -640,6 +696,8 @@ class IRCValConfig:
     mem_per_cpu: int = 4000
     max_runtime: str = "01:00:00"
     use_local_scratch: bool = False
+    # Name of the job_manager profile this block's jobs run under; None = the default job manager.
+    run_on: Optional[str] = None
     # Leave a failed run's files in place instead of cleaning them up. Only
     # tasks with several runs clean up after a partial failure; a task that
     # fails outright is never cleaned up.

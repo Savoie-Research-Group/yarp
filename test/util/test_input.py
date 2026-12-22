@@ -484,3 +484,115 @@ class TestLocalScratch:
         InputParser(self._cfg(enum_egat_llpath_llrefine, "local"))
 
         assert "use_local_scratch" not in capsys.readouterr().out
+
+
+class TestHTCondorTasks:
+    """
+    Under the 'htcondor' scheduler only the tasks whose scripts can run there
+    are accepted; the rest stop the run when the input is parsed.
+    """
+
+    def _cfg(self, base):
+        cfg = copy.deepcopy(base)
+        cfg["initialize"]["job_manager"].update(scheduler="htcondor", container="apptainer")
+        return cfg
+
+    def test_unsupported_tasks_are_named(self, enum_egat_llpath_llrefine):
+        with pytest.raises(NotImplementedError, match="does not support these tasks yet") as exc_info:
+            InputParser(self._cfg(enum_egat_llpath_llrefine))
+
+        message = str(exc_info.value)
+        for task in ["egat.ml_predict (ml_predict)", "ll_path.ts_guess (ts_guess)"]:
+            assert task in message
+        for task in ["reactant_pre_opt (", "product_conformer (", "reactant_optimization (",
+                     "transition_state_optimization (", "irc_validation ("]:
+            assert task not in message
+
+    def test_other_schedulers_are_not_checked(self, enum_egat_llpath_llrefine):
+        InputParser(enum_egat_llpath_llrefine)  # local scheduler: must not raise
+
+    def test_supported_set(self):
+        assert InputParser.HTCONDOR_TASK_TYPES == {
+            "reactant_pre_opt", "product_pre_opt", "reactant_conformer", "product_conformer",
+            "reactant_optimization", "product_optimization",
+            "transition_state_optimization", "irc_validation",
+        }
+
+
+class TestJobProfiles:
+    """
+    `job_manager.profiles` names further places to run jobs, and a task block
+    opts in with `run_on`. Without `run_on` a block runs under the default job
+    manager, so an input without profiles behaves exactly as before.
+    """
+
+    def _cfg(self, base, run_on=(), **profile):
+        cfg = copy.deepcopy(base)
+        jm = cfg["initialize"]["job_manager"]
+        jm.update(scheduler="sge", container="apptainer", queue="long", sif_location="/sifs")
+        jm["profiles"] = {"osg": {"scheduler": "htcondor", "htcondor_image_prefix": "osdf://", **profile}}
+        for path in run_on:
+            node = cfg
+            for part in path.split("."):
+                node = node.setdefault(part, {})
+            node["run_on"] = "osg"
+        return cfg
+
+    def _tasks(self, inp):
+        return {**inp.global_tasks, **inp.pipeline_tasks}
+
+    def test_no_profiles_by_default(self, enum_egat_llpath_llrefine):
+        inp = InputParser(enum_egat_llpath_llrefine)
+
+        assert inp.job_profiles == {}
+        assert all(inp.job_config_for(t) is inp.job_manager for t in self._tasks(inp).values())
+
+    def test_profile_starts_from_the_default_and_overrides_it(self, enum_egat_llpath_llrefine):
+        inp = InputParser(self._cfg(enum_egat_llpath_llrefine))
+        osg = inp.job_profiles["osg"]
+
+        assert (inp.job_manager.scheduler, osg.scheduler) == ("sge", "htcondor")
+        assert osg.htcondor_image_prefix == "osdf://"
+        assert (osg.container, osg.sif_location, osg.queue) == ("apptainer", "/sifs", "long")  # inherited
+
+    def test_only_blocks_with_run_on_leave_the_default(self, enum_egat_llpath_llrefine):
+        inp = InputParser(self._cfg(enum_egat_llpath_llrefine, run_on=["ll_path.conf_gen", "ll_refine.rp_opt"]))
+
+        on_osg = {task_id for task_id, t in self._tasks(inp).items() if inp.job_config_for(t) is inp.job_profiles["osg"]}
+        assert on_osg == {"ll_path.reactant_conformer", "ll_path.product_conformer",
+                          "ll_refine.reactant_optimization", "ll_refine.product_optimization"}
+        assert all(inp.job_config_for(t) is inp.job_manager
+                   for task_id, t in self._tasks(inp).items() if task_id not in on_osg)
+
+    def test_unknown_profile_is_named(self, enum_egat_llpath_llrefine):
+        cfg = self._cfg(enum_egat_llpath_llrefine)
+        cfg["ll_path"]["conf_gen"]["run_on"] = "ogs"
+
+        with pytest.raises(ValueError, match=r"'ll_path.reactant_conformer' has 'run_on: ogs'.*\(defined: osg\)"):
+            InputParser(cfg)
+
+    @pytest.mark.parametrize("key, value", [("max_active_jobs", 500), ("profiles", {})])
+    def test_keys_a_profile_cannot_set(self, enum_egat_llpath_llrefine, key, value):
+        with pytest.raises(ValueError, match=f"'{key}' cannot be set in a profile"):
+            InputParser(self._cfg(enum_egat_llpath_llrefine, **{key: value}))
+
+    def test_typo_in_a_profile_is_rejected(self, enum_egat_llpath_llrefine):
+        with pytest.raises(ValueError, match="Invalid 'job_manager.profiles.osg' configuration"):
+            InputParser(self._cfg(enum_egat_llpath_llrefine, schedular="htcondor"))
+
+    def test_htcondor_task_check_follows_run_on(self, enum_egat_llpath_llrefine):
+        """Only tasks sent to the HTCondor profile are checked against what HTCondor supports."""
+        InputParser(self._cfg(enum_egat_llpath_llrefine, run_on=["ll_path.conf_gen"]))  # must not raise
+
+        with pytest.raises(NotImplementedError, match=r"ll_path.ts_guess \(ts_guess\)") as exc_info:
+            InputParser(self._cfg(enum_egat_llpath_llrefine, run_on=["ll_path.conf_gen", "ll_path.ts_guess"]))
+        assert "reactant_conformer (" not in str(exc_info.value)
+
+    def test_local_scratch_check_follows_run_on(self, enum_egat_llpath_llrefine):
+        cfg = self._cfg(enum_egat_llpath_llrefine, run_on=["ll_refine.rp_opt"])
+        cfg["ll_refine"]["ts_opt"]["use_local_scratch"] = True   # stays on SGE: allowed
+        InputParser(cfg)
+
+        cfg["ll_refine"]["rp_opt"]["use_local_scratch"] = True   # goes to HTCondor: refused
+        with pytest.raises(ValueError, match="does not apply to the 'htcondor' scheduler"):
+            InputParser(cfg)

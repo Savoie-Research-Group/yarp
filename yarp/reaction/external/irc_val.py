@@ -127,11 +127,11 @@ class IRCValTask(AsyncYarpCalculator):
             best_f_bar = 100000.00
             best_r_bar = 100000.00
             for data in intended:
-                if data['lhs_barrier'] < best_f_bar and data['ts_geom'] is not None:
+                if data['r2ts_barrier'] < best_f_bar and data['ts_geom'] is not None:
                     best_ts = data['ts_geom']
                     best_label = data['outcome']
-                    best_f_bar = data['lhs_barrier']
-                    best_r_bar = data['rhs_barrier']
+                    best_f_bar = data['r2ts_barrier']
+                    best_r_bar = data['p2ts_barrier']
             
             return best_ts, best_label, best_f_bar, best_r_bar
 
@@ -142,11 +142,11 @@ class IRCValTask(AsyncYarpCalculator):
             best_f_bar = 100000.00
             best_r_bar = 100000.00
             for data in unintended:
-                if data['lhs_barrier'] < best_f_bar and data['ts_geom'] is not None:
+                if data['r2ts_barrier'] < best_f_bar and data['ts_geom'] is not None:
                     best_ts = data['ts_geom']
                     best_label = data['outcome']
-                    best_f_bar = data['lhs_barrier']
-                    best_r_bar = data['rhs_barrier']
+                    best_f_bar = data['r2ts_barrier']
+                    best_r_bar = data['p2ts_barrier']
             
             return best_ts, best_label, best_f_bar, best_r_bar
 
@@ -157,11 +157,11 @@ class IRCValTask(AsyncYarpCalculator):
             best_f_bar = 100000.00
             best_r_bar = 100000.00
             for data in no_rxn:
-                if data['lhs_barrier'] < best_f_bar and data['ts_geom'] is not None:
+                if data['r2ts_barrier'] < best_f_bar and data['ts_geom'] is not None:
                     best_ts = data['ts_geom']
                     best_label = data['outcome']
-                    best_f_bar = data['lhs_barrier']
-                    best_r_bar = data['rhs_barrier']
+                    best_f_bar = data['r2ts_barrier']
+                    best_r_bar = data['p2ts_barrier']
             
             return best_ts, best_label, best_f_bar, best_r_bar
 
@@ -172,8 +172,7 @@ class IRCValTask(AsyncYarpCalculator):
         the reaction at this level of theory.
 
         Per TS (conformer.properties): 'irc_outcome', and the forward/reverse
-        barriers in kcal/mol, oriented reactant -> product (an inverse_intended
-        run has its IRC sides swapped back in scrape_data).
+        barriers in kcal/mol, oriented reactant -> product
 
         Per reaction, keyed '<lot>_<software>': outcome_label is the label of
         the TS _get_final_results picks (intended > unintended > no reaction).
@@ -183,8 +182,8 @@ class IRCValTask(AsyncYarpCalculator):
         """
         for data in irc_runs.values():
             data['ts_geom'].properties['irc_outcome'] = data['outcome']
-            data['ts_geom'].properties['forward_barrier_kcal_per_mol'] = data['lhs_barrier']
-            data['ts_geom'].properties['reverse_barrier_kcal_per_mol'] = data['rhs_barrier']
+            data['ts_geom'].properties['forward_barrier_kcal_per_mol'] = data['r2ts_barrier']
+            data['ts_geom'].properties['reverse_barrier_kcal_per_mol'] = data['p2ts_barrier']
 
         _, outcome, f_barrier, b_barrier = self._get_final_results(irc_runs)
         if outcome not in ("intended", "inverse_intended"):
@@ -299,6 +298,10 @@ class PysisyphusIRCValCalculator(IRCValTask):
         if n_irc_converged < 2 or log_text.count("Converged!") < 2:
             return False
 
+        # 4. Free energy check: barriers are dG, so the TS and both ends need a G
+        if None in self._get_barriers(log_file):
+            return False
+
         return True
 
     def check_output(self) -> bool:
@@ -328,40 +331,50 @@ class PysisyphusIRCValCalculator(IRCValTask):
             run_dir = self.scratch_dir / f"irc_run{i}"
 
             log_file = run_dir / f"irc_{i}.log"
-            f_barrier, b_barrier = self._get_barriers(log_file)
 
-            forward_xyz_file = run_dir / "forward_end_opt.xyz"
-            f_elements, f_geometry = self._parse_opt_geo(forward_xyz_file)
-            f_adj_mat = table_generator(f_elements, f_geometry)
+            # End 1 is SUPPOSED to be the reactant; end 2 is SUPPOSED to be the product
+            end1_barrier, end2_barrier = self._get_barriers(log_file)
 
-            backward_xyz_file = run_dir / "backward_end_opt.xyz"
-            b_elements, b_geometry = self._parse_opt_geo(backward_xyz_file)
-            b_adj_mat = table_generator(b_elements, b_geometry)
+            # End 1: where the "backward" leg stopped (pysisyphus calls it "Right")
+            # Think "backwards" from the TS geometry, so hopefully the reactant if "intended"
+            end1_xyz_file = run_dir / "backward_end_opt.xyz"
+            end1_elements, end1_geometry = self._parse_opt_geo(end1_xyz_file)
+            end1_adj_mat = table_generator(end1_elements, end1_geometry)
 
-            irc_outcome = self._get_rxn_label(forward=f_adj_mat, backward=b_adj_mat)
+            # End 2: where the "forward" leg stopped (pysisyphus calls it "Left")
+            # Think "forwards" from the TS geometry, so hopefully the product if "intended"
+            end2_xyz_file = run_dir / "forward_end_opt.xyz"
+            end2_elements, end2_geometry = self._parse_opt_geo(end2_xyz_file)
+            end2_adj_mat = table_generator(end2_elements, end2_geometry)
 
-            if irc_outcome == 'inverse_intended':
-                lhs = b_barrier
-                rhs = f_barrier
-            else:
-                lhs = f_barrier
-                rhs= b_barrier
+            irc_outcome = self._get_rxn_label(forward=end2_adj_mat, backward=end1_adj_mat)
+
+            if irc_outcome == 'inverse_intended': # came back flipped: end 1 is the product
+                r2ts = end2_barrier
+                p2ts = end1_barrier
+            else: # came back as expected: end 1 is the reactant (unintended runs just keep this order)
+                r2ts = end1_barrier
+                p2ts = end2_barrier
 
             target_ts = initial_guesses[i - 1]
             irc_runs[i] = {
                 "outcome": irc_outcome,
                 "ts_geom": target_ts,
-                "lhs_barrier": lhs,
-                "rhs_barrier": rhs
+                "r2ts_barrier": r2ts, # will become forward barrier of reaction
+                "p2ts_barrier": p2ts # will become reverse barrier of reaction
             }
-            print(f"     * TS {i} validated: {irc_outcome} with barrier of {lhs} kcal/mol")
+            print(f"     * TS {i} validated: {irc_outcome} with barrier of {r2ts} kcal/mol")
         
         self._save_results(irc_runs)
 
         return True
 
     def cleanup(self):
-        """Per run dir: keep yaml input, log, and IRC endpoint geometries; delete input TS xyz and xTB calc dirs."""
+        """
+        Per run dir: keep yaml input, log, IRC endpoint geometries, and the xtb
+        outputs in qm_calcs/ that hold a G (the source of the barriers); delete
+        the rest, including the input TS xyz and all other xTB files.
+        """
         num_runs = self._get_num_runs()
         for i in range(1, num_runs + 1):
             run_dir = self.scratch_dir / f"irc_run{i}"
@@ -371,7 +384,11 @@ class PysisyphusIRCValCalculator(IRCValTask):
                 continue
             keep = {f"irc_{i}_input.yaml", f"irc_{i}.log", "forward_end_opt.xyz", "backward_end_opt.xyz"}
             for item in run_dir.iterdir():
-                if item.name not in keep:
+                if item.name == "qm_calcs":
+                    for calc_file in item.iterdir():
+                        if not (calc_file.name.endswith(".xtb.out") and "FREE ENERGY" in self._read_xtb_energies(calc_file)):
+                            calc_file.unlink()
+                elif item.name not in keep:
                     if item.is_file():
                         item.unlink()
                     elif item.is_dir():
@@ -396,8 +413,8 @@ class PysisyphusIRCValCalculator(IRCValTask):
             # optimizations below (pysisyphus' own IRC default is 125)
             f.write(f'irc:\n type: eulerpc\n forward: True\n backward: True\n downhill: False\n max_cycles: {self.config.max_cycles}\n')
 
-            # set endopt block
-            f.write(f'endopt:\n fragments: False\n do_hess: False\n thresh: {self.config.conv_thresh}\n max_cycles: {self.config.max_cycles}\n')
+            # set endopt block; do_hess makes xtb print G for both ends (see _get_barriers)
+            f.write(f'endopt:\n fragments: False\n do_hess: True\n thresh: {self.config.conv_thresh}\n max_cycles: {self.config.max_cycles}\n')
 
     def _parse_opt_geo(self, xyz_file):
         opt_elements, opt_geo = xyz_parse(xyz_file, multiple=False)
@@ -405,29 +422,47 @@ class PysisyphusIRCValCalculator(IRCValTask):
 
     def _get_barriers(self, log_file):
         """
-        Returns left-hand-side (forward) and right-hand-side (backward) barriers
-        in units of kcal per mol
+        Returns end 1 (reactant side) and end 2 (product side) dG barriers
+        in units of kcal per mol, or (None, None) if any G is missing
+
+        The barriers in pysisyphus's log are electronic (dE). G comes from xtb,
+        which prints it whenever pysisyphus asks it for a Hessian: at the TS to
+        start the IRC, and at both ends because of `do_hess: True`.
         """
         with open(log_file, "r") as f:
             log_text = f.read()
 
-        anchor_pattern = r"Minimum energy of .*? at '(\w+)'\."
-        anchors = list(re.finditer(anchor_pattern, log_text))
-        if not anchors:
+        # Electronic energies (Eh) from the table at the end of the log
+        energies = dict(re.findall(r"^\s*(TS|back|forw)\S*\s+(-\d+\.\d+)\s*$", log_text, re.MULTILINE))
+
+        calc_dir = log_file.parent / "qm_calcs"
+        ts_g = self._get_free_energy(calc_dir, "irc", energies.get("TS"))
+        end1_g = self._get_free_energy(calc_dir, "backward_end", energies.get("back"))
+        end2_g = self._get_free_energy(calc_dir, "forward_end", energies.get("forw"))
+        if None in (ts_g, end1_g, end2_g):
             return None, None
-        
-        last_anchor_pos = anchors[-1].start()
-        relevant_text = log_text[last_anchor_pos:]
-        energy_pattern = r"^\s+(Left|TS|Right):\s+([\d.]+)\s+kJ mol"
-        matches = re.findall(energy_pattern, relevant_text, re.MULTILINE)
-        results = {}
-        for label, value in matches:
-            results[label] = float(value)
-        
-        forward_barrier = results['TS'] - results['Left']
-        reverse_barrier = results['TS'] - results['Right']
-        
-        return forward_barrier / Constants.kcal2kJ, reverse_barrier / Constants.kcal2kJ
+
+        return (ts_g - end1_g) * Constants.ha2kcalmol, (ts_g - end2_g) * Constants.ha2kcalmol
+
+    def _get_free_energy(self, calc_dir, name, energy):
+        """
+        G (Eh) of one structure, from the xtb output `<name>_*.xtb.out` that has
+        one, or None. Its electronic energy must be the one in pysisyphus's log
+        (6 decimals), so an output left by an earlier attempt isn't used.
+        """
+        if energy is None:
+            return None
+
+        for out_file in sorted(calc_dir.glob(f"{name}_*.xtb.out")):
+            values = self._read_xtb_energies(out_file)
+            if "FREE ENERGY" in values and abs(float(values["ENERGY"]) - float(energy)) < 1e-6:
+                return float(values["FREE ENERGY"])
+
+        return None
+
+    def _read_xtb_energies(self, out_file):
+        """xtb's final 'ENERGY' and, if it computed a Hessian, 'FREE ENERGY' (Eh, as text)"""
+        return dict(re.findall(r"TOTAL (ENERGY|FREE ENERGY)\s+(-\d+\.\d+) Eh", out_file.read_text(errors="replace")))
 
 class OrcaIRCValCalculator(IRCValTask):
     def __init__(self, *args, **kwargs):
@@ -539,6 +574,11 @@ class OrcaIRCValCalculator(IRCValTask):
 
     def scrape_data(self) -> bool:
         # Pull out barriers and outcome labels for all IRC runs
+        # NOTE: ORCA barriers do NOT come from the IRC. They come from the optimized reactant,
+        # product and TS, which we already know by name, so there is never anything to flip.
+        # The IRC is only used to get the label.
+
+        # Locate already optimized reactant/product conformers
         expected_rp = f"rpopt_{self.config.lot}_{self.config.software}"
         gibbs_r = self.rxn.reactant.conformers[expected_rp].properties['gibbs_free_energy_kcal_per_mol']
         gibbs_p = self.rxn.product.conformers[expected_rp].properties['gibbs_free_energy_kcal_per_mol']
@@ -553,35 +593,33 @@ class OrcaIRCValCalculator(IRCValTask):
 
             run_dir = self.scratch_dir / f"irc_run{i}"
 
+            # Locate TS geometry used to seed this IRC run
             target_ts = initial_guesses[i - 1]
             gibbs_ts = target_ts.properties['gibbs_free_energy_kcal_per_mol']
-            f_barrier = gibbs_ts - gibbs_r
-            b_barrier = gibbs_ts - gibbs_p
 
-            forward_xyz_file = run_dir / f"irc_{i}_IRC_F.xyz"
-            f_elements, f_geometry = self._parse_opt_geo(forward_xyz_file)
-            f_adj_mat = table_generator(f_elements, f_geometry)
+            # Compute barriers from TS and RP optimization conformer results
+            r2ts = gibbs_ts - gibbs_r
+            p2ts = gibbs_ts - gibbs_p
 
-            backward_xyz_file = run_dir / f"irc_{i}_IRC_B.xyz"
-            b_elements, b_geometry = self._parse_opt_geo(backward_xyz_file)
-            b_adj_mat = table_generator(b_elements, b_geometry)
+            # End 1: where the IRC's "backward" leg stopped, SUPPOSED to be the reactant
+            end1_xyz_file = run_dir / f"irc_{i}_IRC_B.xyz"
+            end1_elements, end1_geometry = self._parse_opt_geo(end1_xyz_file)
+            end1_adj_mat = table_generator(end1_elements, end1_geometry)
 
-            irc_outcome = self._get_rxn_label(forward=f_adj_mat, backward=b_adj_mat)
+            # End 2: where the IRC's "forward" leg stopped, SUPPOSED to be the product
+            end2_xyz_file = run_dir / f"irc_{i}_IRC_F.xyz"
+            end2_elements, end2_geometry = self._parse_opt_geo(end2_xyz_file)
+            end2_adj_mat = table_generator(end2_elements, end2_geometry)
 
-            if irc_outcome == 'inverse_intended':
-                lhs = b_barrier
-                rhs = f_barrier
-            else:
-                lhs = f_barrier
-                rhs= b_barrier
+            irc_outcome = self._get_rxn_label(forward=end2_adj_mat, backward=end1_adj_mat)
 
             irc_runs[i] = {
                 "outcome": irc_outcome,
                 "ts_geom": target_ts,
-                "lhs_barrier": lhs,
-                "rhs_barrier": rhs
+                "r2ts_barrier": r2ts, # will become forward barrier of reaction
+                "p2ts_barrier": p2ts # will become reverse barrier of reaction
             }
-            print(f"     * TS {i} validated: {irc_outcome} with barrier of {lhs} kcal/mol")
+            print(f"     * TS {i} validated: {irc_outcome} with barrier of {r2ts} kcal/mol")
         
         self._save_results(irc_runs)
 

@@ -172,8 +172,7 @@ class IRCValTask(AsyncYarpCalculator):
         the reaction at this level of theory.
 
         Per TS (conformer.properties): 'irc_outcome', and the forward/reverse
-        barriers in kcal/mol, oriented reactant -> product (an inverse_intended
-        run has its IRC sides swapped back in scrape_data).
+        barriers in kcal/mol, oriented reactant -> product
 
         Per reaction, keyed '<lot>_<software>': outcome_label is the label of
         the TS _get_final_results picks (intended > unintended > no reaction).
@@ -579,7 +578,7 @@ class OrcaIRCValCalculator(IRCValTask):
         # product and TS, which we already know by name, so there is never anything to flip.
         # The IRC is only used to get the label.
 
-        # Located already optimized reactant/product conformers
+        # Locate already optimized reactant/product conformers
         expected_rp = f"rpopt_{self.config.lot}_{self.config.software}"
         gibbs_r = self.rxn.reactant.conformers[expected_rp].properties['gibbs_free_energy_kcal_per_mol']
         gibbs_p = self.rxn.product.conformers[expected_rp].properties['gibbs_free_energy_kcal_per_mol']

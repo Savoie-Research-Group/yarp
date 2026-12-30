@@ -548,6 +548,11 @@ class OrcaIRCValCalculator(IRCValTask):
 
     def scrape_data(self) -> bool:
         # Pull out barriers and outcome labels for all IRC runs
+        # NOTE: ORCA barriers do NOT come from the IRC. They come from the optimized reactant,
+        # product and TS, which we already know by name, so there is never anything to flip.
+        # The IRC is only used to get the label.
+
+        # Located already optimized reactant/product conformers
         expected_rp = f"rpopt_{self.config.lot}_{self.config.software}"
         gibbs_r = self.rxn.reactant.conformers[expected_rp].properties['gibbs_free_energy_kcal_per_mol']
         gibbs_p = self.rxn.product.conformers[expected_rp].properties['gibbs_free_energy_kcal_per_mol']
@@ -562,35 +567,33 @@ class OrcaIRCValCalculator(IRCValTask):
 
             run_dir = self.scratch_dir / f"irc_run{i}"
 
+            # Locate TS geometry used to seed this IRC run
             target_ts = initial_guesses[i - 1]
             gibbs_ts = target_ts.properties['gibbs_free_energy_kcal_per_mol']
-            f_barrier = gibbs_ts - gibbs_r
-            b_barrier = gibbs_ts - gibbs_p
 
-            forward_xyz_file = run_dir / f"irc_{i}_IRC_F.xyz"
-            f_elements, f_geometry = self._parse_opt_geo(forward_xyz_file)
-            f_adj_mat = table_generator(f_elements, f_geometry)
+            # Compute barriers from TS and RP optimization conformer results
+            r2ts = gibbs_ts - gibbs_r
+            p2ts = gibbs_ts - gibbs_p
 
-            backward_xyz_file = run_dir / f"irc_{i}_IRC_B.xyz"
-            b_elements, b_geometry = self._parse_opt_geo(backward_xyz_file)
-            b_adj_mat = table_generator(b_elements, b_geometry)
+            # End 1: where the IRC's "backward" leg stopped, SUPPOSED to be the reactant
+            end1_xyz_file = run_dir / f"irc_{i}_IRC_B.xyz"
+            end1_elements, end1_geometry = self._parse_opt_geo(end1_xyz_file)
+            end1_adj_mat = table_generator(end1_elements, end1_geometry)
 
-            irc_outcome = self._get_rxn_label(forward=f_adj_mat, backward=b_adj_mat)
+            # End 2: where the IRC's "forward" leg stopped, SUPPOSED to be the product
+            end2_xyz_file = run_dir / f"irc_{i}_IRC_F.xyz"
+            end2_elements, end2_geometry = self._parse_opt_geo(end2_xyz_file)
+            end2_adj_mat = table_generator(end2_elements, end2_geometry)
 
-            if irc_outcome == 'inverse_intended':
-                lhs = b_barrier
-                rhs = f_barrier
-            else:
-                lhs = f_barrier
-                rhs= b_barrier
+            irc_outcome = self._get_rxn_label(forward=end2_adj_mat, backward=end1_adj_mat)
 
             irc_runs[i] = {
                 "outcome": irc_outcome,
                 "ts_geom": target_ts,
-                "r2ts_barrier": lhs,
-                "p2ts_barrier": rhs
+                "r2ts_barrier": r2ts, # will become forward barrier of reaction
+                "p2ts_barrier": p2ts # will become reverse barrier of reaction
             }
-            print(f"     * TS {i} validated: {irc_outcome} with barrier of {lhs} kcal/mol")
+            print(f"     * TS {i} validated: {irc_outcome} with barrier of {r2ts} kcal/mol")
         
         self._save_results(irc_runs)
 

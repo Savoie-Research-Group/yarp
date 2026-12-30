@@ -310,6 +310,34 @@ class TestPerTSResults:
         assert rxn.reverse_barrier["gxtb_pysisyphus"] == kcal(200.0)
         assert rxn.dg_rxn["gxtb_pysisyphus"] == kcal(-42.0)
 
+    @pytest.mark.parametrize("label", ["intended", "inverse_intended"])
+    def test_orca_barriers_do_not_depend_on_the_irc_direction(self, tmp_path, label):
+        """
+        ORCA barriers come from the optimized reactant (42), TS (200) and product
+        (0 kcal/mol). The IRC only gives the label, so the barriers must be the
+        same whether it came back as expected or flipped. They used to be stored
+        swapped for inverse_intended.
+        """
+        lot = "PBE D3BJ def2-SVP"
+        end1, end2 = (R_GEO, P_GEO) if label == "intended" else (P_GEO, R_GEO)
+
+        def set_energies(rxn):
+            for conf, gibbs in ((rxn.reactant.conformers[f"rpopt_{lot}_orca"], 42.0),
+                                (rxn.product.conformers[f"rpopt_{lot}_orca"], 0.0),
+                                (rxn.ts_geom[f"1_tsopt_{lot}_orca"], 200.0)):
+                conf.properties["gibbs_free_energy_kcal_per_mol"] = gibbs
+
+        def write(run_dir, i):
+            write_xyz(run_dir / f"irc_{i}_IRC_B.xyz", end1)
+            write_xyz(run_dir / f"irc_{i}_IRC_F.xyz", end2)
+            (run_dir / f"irc_{i}.out").write_text(ORCA_IRC_LOG)
+        rxn, _ = run_irc(OrcaIRCValCalculator, lot, "orca", [1], write, tmp_path, setup=set_energies)
+
+        assert rxn.outcome_label[f"{lot}_orca"] == label
+        assert rxn.barrier[f"{lot}_orca"] == pytest.approx(158.0)
+        assert rxn.reverse_barrier[f"{lot}_orca"] == pytest.approx(200.0)
+        assert rxn.dg_rxn[f"{lot}_orca"] == pytest.approx(-42.0)
+
     def test_summary_is_lowest_intended_including_inverse(self, tmp_path):
         # The unintended TS has the lowest barrier of all; it must not win.
         rxn, _ = self._run(tmp_path, {1: "unintended", 2: "inverse_intended", 3: "intended"})

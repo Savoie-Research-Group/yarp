@@ -88,20 +88,24 @@ def run_irc(cls, lot, software, tsopt_runs, write_outputs, tmp_path, freqs=None,
 
 
 def pysis_irc_log(i, forward="rms(grad) converged!", backward="Integrator indicated convergence!",
-                  end_opts=("Converged!", "Converged!")):
+                  end_opts=("Converged!", "Converged!"), end1=0.0, end2=5.0):
     """
     The lines of a pysisyphus IRC log that YARP reads, in order: how each IRC
-    direction stopped, how each end optimization ended, the barriers (Left 0,
-    TS 10*i, Right 5 kJ/mol) and the closing lines. Pysisyphus writes the end
+    direction stopped, how each end optimization ended, the energies (TS 10*i
+    kJ/mol, and one per end) and the closing lines. Pysisyphus writes the end
     geometries and these closing lines whether or not anything converged.
+
+    End 1 is where the backward leg stopped (backward_end_opt.xyz, "Right" in
+    the log), supposed to be the reactant. End 2 is where the forward leg
+    stopped (forward_end_opt.xyz, "Left"), supposed to be the product.
     """
     fwd_end, bwd_end = end_opts
     return (f"        {forward}\n"
             f"        {backward}\n"
             f"        {fwd_end}\n"
             f"        {bwd_end}\n"
-            "Minimum energy of 0.0 at 'Left'.\n"
-            f"    Left: 0.0 kJ mol\n    TS: {10.0 * i} kJ mol\n    Right: 5.0 kJ mol\n"
+            f"Minimum energy of 0.0 at '{'Right' if end1 <= end2 else 'Left'}'.\n"
+            f"    Left: {end2} kJ mol\n    TS: {10.0 * i} kJ mol\n    Right: {end1} kJ mol\n"
             "Wrote optimized end-geometries and TS to x\npysisyphus run took 1 s\n")
 
 
@@ -241,8 +245,9 @@ def pysis_outputs_by_label(labels):
     """
     Like pysis_outputs, with irc_run{i} ending as labels[i]: 'intended',
     'inverse_intended' (IRC sides swapped) or 'unintended'. The log always says
-    Left 0, TS 10*i, Right 5 kJ/mol, so the R->P forward barrier is 10*i for an
-    intended run and 10*i - 5 for an inverse one.
+    end 1 is at 0, the TS at 10*i and end 2 at 5 kJ/mol. The reactant is end 1
+    in an intended run and end 2 in an inverse one, so the R->P forward barrier
+    is 10*i for an intended run and 10*i - 5 for an inverse one.
     """
     def write(run_dir, i):
         fwd, bwd = {"intended": (P_GEO, R_GEO), "inverse_intended": (R_GEO, P_GEO),
@@ -274,14 +279,36 @@ class TestPerTSResults:
 
         assert {k: p["irc_outcome"] for k, p in props.items()} == \
             {1: "unintended", 2: "inverse_intended", 3: "intended"}
-        # Intended: forward = TS - Left, reverse = TS - Right.
+        # Intended: end 1 is the reactant, so forward = TS - end 1, reverse = TS - end 2.
         assert props[3]["forward_barrier_kcal_per_mol"] == kcal(30.0)
         assert props[3]["reverse_barrier_kcal_per_mol"] == kcal(25.0)
-        # Inverse: the IRC ran P -> R, so forward (R -> P) = TS - Right.
+        # Inverse: came back flipped, end 2 is the reactant, so forward = TS - end 2.
         assert props[2]["forward_barrier_kcal_per_mol"] == kcal(15.0)
         assert props[2]["reverse_barrier_kcal_per_mol"] == kcal(20.0)
         # Unintended runs keep their barriers too.
         assert props[1]["forward_barrier_kcal_per_mol"] == kcal(10.0)
+
+    @pytest.mark.parametrize("label", ["intended", "inverse_intended"])
+    def test_forward_barrier_is_measured_from_the_reactant(self, tmp_path, label):
+        """
+        One reaction (reactant 42, TS 200, product 0 kJ/mol) whose IRC came back
+        as expected or flipped. Each end's energy goes with its geometry, so the
+        barriers must be the same both times: forward = TS - reactant, reverse =
+        TS - product. They used to be stored swapped for both labels.
+        """
+        reactant, product = (R_GEO, 42.0), (P_GEO, 0.0)
+        end1, end2 = (reactant, product) if label == "intended" else (product, reactant)
+
+        def write(run_dir, i):
+            write_xyz(run_dir / "backward_end_opt.xyz", end1[0])
+            write_xyz(run_dir / "forward_end_opt.xyz", end2[0])
+            (run_dir / f"irc_{i}.log").write_text(pysis_irc_log(20, end1=end1[1], end2=end2[1]))
+        rxn, _ = run_irc(PysisyphusIRCValCalculator, "gxtb", "pysisyphus", [1], write, tmp_path)
+
+        assert rxn.outcome_label["gxtb_pysisyphus"] == label
+        assert rxn.barrier["gxtb_pysisyphus"] == kcal(158.0)
+        assert rxn.reverse_barrier["gxtb_pysisyphus"] == kcal(200.0)
+        assert rxn.dg_rxn["gxtb_pysisyphus"] == kcal(-42.0)
 
     def test_summary_is_lowest_intended_including_inverse(self, tmp_path):
         # The unintended TS has the lowest barrier of all; it must not win.

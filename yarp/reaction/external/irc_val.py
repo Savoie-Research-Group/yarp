@@ -411,7 +411,7 @@ class PysisyphusIRCValCalculator(IRCValTask):
 
     def _get_barriers(self, log_file):
         """
-        Returns end 1 (reactant side) and end 2 (product side)
+        Returns end 1 (reactant side) and end 2 (product side) barriers
         in units of kcal per mol
 
         Pysisyphus associates "Left" with the "forward from TS" side

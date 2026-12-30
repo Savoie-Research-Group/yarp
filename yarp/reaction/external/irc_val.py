@@ -299,6 +299,10 @@ class PysisyphusIRCValCalculator(IRCValTask):
         if n_irc_converged < 2 or log_text.count("Converged!") < 2:
             return False
 
+        # 4. Free energy check: barriers are dG, so the TS and both ends need a G
+        if None in self._get_barriers(log_file):
+            return False
+
         return True
 
     def check_output(self) -> bool:
@@ -367,7 +371,11 @@ class PysisyphusIRCValCalculator(IRCValTask):
         return True
 
     def cleanup(self):
-        """Per run dir: keep yaml input, log, and IRC endpoint geometries; delete input TS xyz and xTB calc dirs."""
+        """
+        Per run dir: keep yaml input, log, IRC endpoint geometries, and the xtb
+        outputs in qm_calcs/ that hold a G (the source of the barriers); delete
+        the rest, including the input TS xyz and all other xTB files.
+        """
         num_runs = self._get_num_runs()
         for i in range(1, num_runs + 1):
             run_dir = self.scratch_dir / f"irc_run{i}"
@@ -377,7 +385,11 @@ class PysisyphusIRCValCalculator(IRCValTask):
                 continue
             keep = {f"irc_{i}_input.yaml", f"irc_{i}.log", "forward_end_opt.xyz", "backward_end_opt.xyz"}
             for item in run_dir.iterdir():
-                if item.name not in keep:
+                if item.name == "qm_calcs":
+                    for calc_file in item.iterdir():
+                        if not (calc_file.name.endswith(".xtb.out") and "FREE ENERGY" in self._read_xtb_energies(calc_file)):
+                            calc_file.unlink()
+                elif item.name not in keep:
                     if item.is_file():
                         item.unlink()
                     elif item.is_dir():
@@ -402,8 +414,8 @@ class PysisyphusIRCValCalculator(IRCValTask):
             # optimizations below (pysisyphus' own IRC default is 125)
             f.write(f'irc:\n type: eulerpc\n forward: True\n backward: True\n downhill: False\n max_cycles: {self.config.max_cycles}\n')
 
-            # set endopt block
-            f.write(f'endopt:\n fragments: False\n do_hess: False\n thresh: {self.config.conv_thresh}\n max_cycles: {self.config.max_cycles}\n')
+            # set endopt block; do_hess makes xtb print G for both ends (see _get_barriers)
+            f.write(f'endopt:\n fragments: False\n do_hess: True\n thresh: {self.config.conv_thresh}\n max_cycles: {self.config.max_cycles}\n')
 
     def _parse_opt_geo(self, xyz_file):
         opt_elements, opt_geo = xyz_parse(xyz_file, multiple=False)
@@ -411,32 +423,47 @@ class PysisyphusIRCValCalculator(IRCValTask):
 
     def _get_barriers(self, log_file):
         """
-        Returns end 1 (reactant side) and end 2 (product side) barriers
-        in units of kcal per mol
+        Returns end 1 (reactant side) and end 2 (product side) dG barriers
+        in units of kcal per mol, or (None, None) if any G is missing
 
-        Pysisyphus associates "Left" with the "forward from TS" side
-        and "Right" with the "backward from TS" side
+        The barriers in pysisyphus's log are electronic (dE). G comes from xtb,
+        which prints it whenever pysisyphus asks it for a Hessian: at the TS to
+        start the IRC, and at both ends because of `do_hess: True`.
         """
         with open(log_file, "r") as f:
             log_text = f.read()
 
-        anchor_pattern = r"Minimum energy of .*? at '(\w+)'\."
-        anchors = list(re.finditer(anchor_pattern, log_text))
-        if not anchors:
+        # Electronic energies (Eh) from the table at the end of the log
+        energies = dict(re.findall(r"^\s*(TS|back|forw)\S*\s+(-\d+\.\d+)\s*$", log_text, re.MULTILINE))
+
+        calc_dir = log_file.parent / "qm_calcs"
+        ts_g = self._get_free_energy(calc_dir, "irc", energies.get("TS"))
+        end1_g = self._get_free_energy(calc_dir, "backward_end", energies.get("back"))
+        end2_g = self._get_free_energy(calc_dir, "forward_end", energies.get("forw"))
+        if None in (ts_g, end1_g, end2_g):
             return None, None
-        
-        last_anchor_pos = anchors[-1].start()
-        relevant_text = log_text[last_anchor_pos:]
-        energy_pattern = r"^\s+(Left|TS|Right):\s+([\d.]+)\s+kJ mol"
-        matches = re.findall(energy_pattern, relevant_text, re.MULTILINE)
-        results = {}
-        for label, value in matches:
-            results[label] = float(value)
-        
-        end1_barrier = results['TS'] - results['Right']
-        end2_barrier = results['TS'] - results['Left']
-        
-        return end1_barrier / Constants.kcal2kJ, end2_barrier / Constants.kcal2kJ
+
+        return (ts_g - end1_g) * Constants.ha2kcalmol, (ts_g - end2_g) * Constants.ha2kcalmol
+
+    def _get_free_energy(self, calc_dir, name, energy):
+        """
+        G (Eh) of one structure, from the xtb output `<name>_*.xtb.out` that has
+        one, or None. Its electronic energy must be the one in pysisyphus's log
+        (6 decimals), so an output left by an earlier attempt isn't used.
+        """
+        if energy is None:
+            return None
+
+        for out_file in sorted(calc_dir.glob(f"{name}_*.xtb.out")):
+            values = self._read_xtb_energies(out_file)
+            if "FREE ENERGY" in values and abs(float(values["ENERGY"]) - float(energy)) < 1e-6:
+                return float(values["FREE ENERGY"])
+
+        return None
+
+    def _read_xtb_energies(self, out_file):
+        """xtb's final 'ENERGY' and, if it computed a Hessian, 'FREE ENERGY' (Eh, as text)"""
+        return dict(re.findall(r"TOTAL (ENERGY|FREE ENERGY)\s+(-\d+\.\d+) Eh", out_file.read_text(errors="replace")))
 
 class OrcaIRCValCalculator(IRCValTask):
     def __init__(self, *args, **kwargs):

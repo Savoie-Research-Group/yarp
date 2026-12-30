@@ -87,33 +87,55 @@ def run_irc(cls, lot, software, tsopt_runs, write_outputs, tmp_path, freqs=None,
     return rxn, fed
 
 
-def pysis_irc_log(i, forward="rms(grad) converged!", backward="Integrator indicated convergence!",
-                  end_opts=("Converged!", "Converged!"), end1=0.0, end2=5.0):
+def pysis_files(i, ts=None, end1=0.0, end2=5.0, forward="rms(grad) converged!",
+                backward="Integrator indicated convergence!", end_opts=("Converged!", "Converged!")):
     """
-    The lines of a pysisyphus IRC log that YARP reads, in order: how each IRC
-    direction stopped, how each end optimization ended, the energies (TS 10*i
-    kJ/mol, and one per end) and the closing lines. Pysisyphus writes the end
-    geometries and these closing lines whether or not anything converged.
+    What YARP reads from irc_run{i} besides the end geometries, as {name: text}:
+    - the pysisyphus log: how each IRC direction stopped, how each end
+      optimization ended, the electronic energies and the closing lines, which
+      pysisyphus writes whether or not anything converged.
+    - the xtb output holding G for the TS (default 10*i) and each end, in kJ/mol.
 
     End 1 is where the backward leg stopped (backward_end_opt.xyz, "Right" in
     the log), supposed to be the reactant. End 2 is where the forward leg
     stopped (forward_end_opt.xyz, "Left"), supposed to be the product.
+
+    G - E differs between the three (as in a real run), so a barrier taken from
+    the electronic energies comes out wrong by 26 (end 1) or 53 kJ/mol (end 2).
     """
+    free = {"TS": 10.0 * i if ts is None else ts, "end1": end1, "end2": end2}
+    free = {k: -5.0 + g / Constants.kcal2kJ / Constants.ha2kcalmol for k, g in free.items()}
+    energy = {k: free[k] - corr for k, corr in (("TS", 0.03), ("end1", 0.04), ("end2", 0.05))}
+    low = min(energy.values())
+    left, top, right = ((energy[k] - low) * Constants.ha2kJmol for k in ("end2", "TS", "end1"))
     fwd_end, bwd_end = end_opts
-    return (f"        {forward}\n"
-            f"        {backward}\n"
-            f"        {fwd_end}\n"
-            f"        {bwd_end}\n"
-            f"Minimum energy of 0.0 at '{'Right' if end1 <= end2 else 'Left'}'.\n"
-            f"    Left: {end2} kJ mol\n    TS: {10.0 * i} kJ mol\n    Right: {end1} kJ mol\n"
-            "Wrote optimized end-geometries and TS to x\npysisyphus run took 1 s\n")
+
+    def xtb_out(k):
+        return (f"          | TOTAL ENERGY             {energy[k]:.12f} Eh   |\n"
+                f"          | TOTAL ENTHALPY           {free[k] + 0.03:.12f} Eh   |\n"
+                f"          | TOTAL FREE ENERGY        {free[k]:.12f} Eh   |\n")
+
+    return {
+        f"irc_{i}.log": (
+            f"        {forward}\n        {backward}\n        {fwd_end}\n        {bwd_end}\n"
+            "                     File               E_el\n"
+            f"        forw..eometry.xyz        {energy['end2']:.6f} \n"
+            f"                       TS        {energy['TS']:.6f} \n"
+            f"        back..eometry.xyz        {energy['end1']:.6f} \n"
+            f"Minimum energy of 0.0 kJ mol⁻¹ at '{'Right' if right <= left else 'Left'}'.\n"
+            f"    Left: {left:.2f} kJ mol⁻¹\n    TS: {top:.2f} kJ mol⁻¹\n    Right: {right:.2f} kJ mol⁻¹\n"
+            "Wrote optimized end-geometries and TS to x\npysisyphus run took 1 s\n"),
+        "qm_calcs/irc_000.001.xtb.out": xtb_out("TS"),
+        "qm_calcs/forward_end_001.003.xtb.out": xtb_out("end2"),
+        "qm_calcs/backward_end_002.008.xtb.out": xtb_out("end1"),
+    }
 
 
 def pysis_outputs(run_dir, i):
     """Every run intended; forward barrier 10*i kJ/mol, so irc_run1 is the lowest."""
     write_xyz(run_dir / "forward_end_opt.xyz", P_GEO)
     write_xyz(run_dir / "backward_end_opt.xyz", R_GEO)
-    (run_dir / f"irc_{i}.log").write_text(pysis_irc_log(i))
+    write_files(run_dir, pysis_files(i))
 
 
 # ORCA prints the first line once per IRC direction; a direction stopped at
@@ -244,8 +266,8 @@ U_BWD_GEO = np.array([[0.0, 0, 0], [3.0, 0, 0], [6.0, 0, 0]])
 def pysis_outputs_by_label(labels):
     """
     Like pysis_outputs, with irc_run{i} ending as labels[i]: 'intended',
-    'inverse_intended' (IRC sides swapped) or 'unintended'. The log always says
-    end 1 is at 0, the TS at 10*i and end 2 at 5 kJ/mol. The reactant is end 1
+    'inverse_intended' (IRC sides swapped) or 'unintended'. G is always 0 at
+    end 1, 10*i at the TS and 5 kJ/mol at end 2. The reactant is end 1
     in an intended run and end 2 in an inverse one, so the R->P forward barrier
     is 10*i for an intended run and 10*i - 5 for an inverse one.
     """
@@ -254,7 +276,7 @@ def pysis_outputs_by_label(labels):
                     "unintended": (U_FWD_GEO, U_BWD_GEO)}[labels[i]]
         write_xyz(run_dir / "forward_end_opt.xyz", fwd)
         write_xyz(run_dir / "backward_end_opt.xyz", bwd)
-        (run_dir / f"irc_{i}.log").write_text(pysis_irc_log(i))
+        write_files(run_dir, pysis_files(i))
     return write
 
 
@@ -302,7 +324,7 @@ class TestPerTSResults:
         def write(run_dir, i):
             write_xyz(run_dir / "backward_end_opt.xyz", end1[0])
             write_xyz(run_dir / "forward_end_opt.xyz", end2[0])
-            (run_dir / f"irc_{i}.log").write_text(pysis_irc_log(20, end1=end1[1], end2=end2[1]))
+            write_files(run_dir, pysis_files(i, ts=200.0, end1=end1[1], end2=end2[1]))
         rxn, _ = run_irc(PysisyphusIRCValCalculator, "gxtb", "pysisyphus", [1], write, tmp_path)
 
         assert rxn.outcome_label["gxtb_pysisyphus"] == label
@@ -404,7 +426,7 @@ class TestPysisRunConvergence:
         def write(run_dir, i):
             write_xyz(run_dir / "forward_end_opt.xyz", P_GEO)
             write_xyz(run_dir / "backward_end_opt.xyz", R_GEO)
-            (run_dir / f"irc_{i}.log").write_text(pysis_irc_log(i, **(log_kwargs if i == 1 else {})))
+            write_files(run_dir, pysis_files(i, **(log_kwargs if i == 1 else {})))
         return run_irc(PysisyphusIRCValCalculator, "xtb", "pysisyphus", [1, 2], write, tmp_path)
 
     @pytest.mark.parametrize("forward, backward", [
@@ -431,6 +453,70 @@ class TestPysisRunConvergence:
         assert "irc_outcome" not in rxn.ts_geom["1_tsopt_xtb_pysisyphus"].properties
         assert rxn.ts_geom["2_tsopt_xtb_pysisyphus"].properties["irc_outcome"] == "intended"
         assert rxn.barrier["xtb_pysisyphus"] == kcal(20.0)
+
+
+class TestPysisFreeEnergies:
+    """
+    Pysisyphus barriers used to be electronic (dE), though YARP documents them
+    as dG. The G of the TS and both ends now comes from the xtb outputs in
+    qm_calcs/ (values here: end 1 = 0, end 2 = 5, TS = 10*i kJ/mol).
+    """
+    TS_OUT, END1_OUT, END2_OUT = (f"qm_calcs/{n}.xtb.out" for n in
+                                  ("irc_000.001", "backward_end_002.008", "forward_end_001.003"))
+
+    def _run(self, tmp_path, edit):
+        """irc_run1 is intended, with `edit(files)` applied to what it left behind; irc_run2 is a control."""
+        def write(run_dir, i):
+            write_xyz(run_dir / "forward_end_opt.xyz", P_GEO)
+            write_xyz(run_dir / "backward_end_opt.xyz", R_GEO)
+            files = pysis_files(i)
+            if i == 1:
+                edit(files)
+            write_files(run_dir, files)
+        return run_irc(PysisyphusIRCValCalculator, "gxtb", "pysisyphus", [1, 2], write, tmp_path)[0]
+
+    def test_input_requests_a_hessian_at_both_ends(self, tmp_path):
+        cfg = IRCValConfig(software="pysisyphus", lot="gxtb", charge=0, multiplicity=1)
+        calc = PysisyphusIRCValCalculator(SimpleNamespace(config=cfg), make_rxn("gxtb", "pysisyphus", [1]), MagicMock())
+        path = tmp_path / "irc_1_input.yaml"
+        calc._write_pysis_irc_input(path, "ts_opt_1.xyz")
+
+        assert " do_hess: True\n" in path.read_text().split("endopt:\n")[1]
+
+    def test_barriers_are_dG_not_dE(self, tmp_path):
+        rxn = self._run(tmp_path, edit=lambda files: None)
+
+        assert rxn.barrier["gxtb_pysisyphus"] == kcal(10.0)
+        assert rxn.reverse_barrier["gxtb_pysisyphus"] == kcal(5.0)
+        assert rxn.dg_rxn["gxtb_pysisyphus"] == kcal(5.0)
+
+    @pytest.mark.parametrize("name", [TS_OUT, END1_OUT, END2_OUT])
+    @pytest.mark.parametrize("how", ["no_file", "no_G_in_it", "other_structure"])
+    def test_run_without_a_free_energy_is_dropped(self, tmp_path, name, how):
+        def edit(files):
+            if how == "no_file":
+                del files[name]
+            elif how == "no_G_in_it":
+                files[name] = files[name].replace("TOTAL FREE ENERGY", "nothing")
+            else:
+                files[name] = files[name].replace("TOTAL ENERGY             -5.", "TOTAL ENERGY             -6.")
+        rxn = self._run(tmp_path, edit)
+
+        # Never a dE instead: the TS gets no result and irc_run2 (20 kJ/mol) is the reaction's.
+        assert "irc_outcome" not in rxn.ts_geom["1_tsopt_gxtb_pysisyphus"].properties
+        assert rxn.barrier["gxtb_pysisyphus"] == kcal(20.0)
+
+    @pytest.mark.parametrize("name", [END1_OUT, END2_OUT])
+    def test_output_left_by_an_earlier_attempt_is_not_used(self, tmp_path, name):
+        """Same name, lower number, a G of its own, but not the energy in the log."""
+        def edit(files):
+            earlier = name.rsplit(".", 3)[0] + ".000.xtb.out"
+            files[earlier] = ("          | TOTAL ENERGY             -4.900000000000 Eh   |\n"
+                              "          | TOTAL FREE ENERGY        -4.800000000000 Eh   |\n")
+        rxn = self._run(tmp_path, edit)
+
+        assert rxn.barrier["gxtb_pysisyphus"] == kcal(10.0)
+        assert rxn.reverse_barrier["gxtb_pysisyphus"] == kcal(5.0)
 
 
 class TestOrcaRunConvergence:
@@ -518,11 +604,15 @@ class TestOrcaIRCHessian:
 IRC_RUNS = {
     "pysisyphus": dict(
         cls=PysisyphusIRCValCalculator, lot="xtb",
-        ok={"irc_1_input.yaml": "", "irc_1.log": pysis_irc_log(1), "forward_end_opt.xyz": "",
-            "backward_end_opt.xyz": "", "irc_1.err": "", "ts_opt_1.xyz": ""},
+        ok={"irc_1_input.yaml": "", **pysis_files(1), "forward_end_opt.xyz": "",
+            "backward_end_opt.xyz": "", "irc_1.err": "", "ts_opt_1.xyz": "", "qm_calcs/irc_000.001.gradient": "",
+            "qm_calcs/irc_000.002.xtb.out": "          | TOTAL ENERGY             -5.000000000000 Eh   |\n"},
         failed={"irc_2_input.yaml": "", "irc_2.log": "Crashed input:\n", "irc_2.err": "Traceback ...\n",
                 "crashed_calculator_000/": "", "crashed_calculator_000/xtb.out": "SCF not converged\n"},
-        cleaned={1: ["backward_end_opt.xyz", "forward_end_opt.xyz", "irc_1.log", "irc_1_input.yaml"],
+        # Of the xtb outputs, only the three with a G stay: the barriers come from them.
+        cleaned={1: ["backward_end_opt.xyz", "forward_end_opt.xyz", "irc_1.log", "irc_1_input.yaml", "qm_calcs",
+                     "qm_calcs/backward_end_002.008.xtb.out", "qm_calcs/forward_end_001.003.xtb.out",
+                     "qm_calcs/irc_000.001.xtb.out"],
                  2: ["irc_2.log", "irc_2_input.yaml"]},
     ),
     "orca": dict(

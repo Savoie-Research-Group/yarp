@@ -127,11 +127,11 @@ class IRCValTask(AsyncYarpCalculator):
             best_f_bar = 100000.00
             best_r_bar = 100000.00
             for data in intended:
-                if data['lhs_barrier'] < best_f_bar and data['ts_geom'] is not None:
+                if data['r2ts_barrier'] < best_f_bar and data['ts_geom'] is not None:
                     best_ts = data['ts_geom']
                     best_label = data['outcome']
-                    best_f_bar = data['lhs_barrier']
-                    best_r_bar = data['rhs_barrier']
+                    best_f_bar = data['r2ts_barrier']
+                    best_r_bar = data['p2ts_barrier']
             
             return best_ts, best_label, best_f_bar, best_r_bar
 
@@ -142,11 +142,11 @@ class IRCValTask(AsyncYarpCalculator):
             best_f_bar = 100000.00
             best_r_bar = 100000.00
             for data in unintended:
-                if data['lhs_barrier'] < best_f_bar and data['ts_geom'] is not None:
+                if data['r2ts_barrier'] < best_f_bar and data['ts_geom'] is not None:
                     best_ts = data['ts_geom']
                     best_label = data['outcome']
-                    best_f_bar = data['lhs_barrier']
-                    best_r_bar = data['rhs_barrier']
+                    best_f_bar = data['r2ts_barrier']
+                    best_r_bar = data['p2ts_barrier']
             
             return best_ts, best_label, best_f_bar, best_r_bar
 
@@ -157,11 +157,11 @@ class IRCValTask(AsyncYarpCalculator):
             best_f_bar = 100000.00
             best_r_bar = 100000.00
             for data in no_rxn:
-                if data['lhs_barrier'] < best_f_bar and data['ts_geom'] is not None:
+                if data['r2ts_barrier'] < best_f_bar and data['ts_geom'] is not None:
                     best_ts = data['ts_geom']
                     best_label = data['outcome']
-                    best_f_bar = data['lhs_barrier']
-                    best_r_bar = data['rhs_barrier']
+                    best_f_bar = data['r2ts_barrier']
+                    best_r_bar = data['p2ts_barrier']
             
             return best_ts, best_label, best_f_bar, best_r_bar
 
@@ -183,8 +183,8 @@ class IRCValTask(AsyncYarpCalculator):
         """
         for data in irc_runs.values():
             data['ts_geom'].properties['irc_outcome'] = data['outcome']
-            data['ts_geom'].properties['forward_barrier_kcal_per_mol'] = data['lhs_barrier']
-            data['ts_geom'].properties['reverse_barrier_kcal_per_mol'] = data['rhs_barrier']
+            data['ts_geom'].properties['forward_barrier_kcal_per_mol'] = data['r2ts_barrier']
+            data['ts_geom'].properties['reverse_barrier_kcal_per_mol'] = data['p2ts_barrier']
 
         _, outcome, f_barrier, b_barrier = self._get_final_results(irc_runs)
         if outcome not in ("intended", "inverse_intended"):
@@ -328,35 +328,39 @@ class PysisyphusIRCValCalculator(IRCValTask):
             run_dir = self.scratch_dir / f"irc_run{i}"
 
             log_file = run_dir / f"irc_{i}.log"
-            lhs_barrier, rhs_barrier = self._get_barriers(log_file)
 
-            # "Forward" XYZ file is associated with the "Left" barrier value
-            lhs_xyz_file = run_dir / "forward_end_opt.xyz"
-            lhs_elements, lhs_geometry = self._parse_opt_geo(lhs_xyz_file)
-            lhs_adj_mat = table_generator(lhs_elements, lhs_geometry)
+            # End 1 is SUPPOSED to be the reactant; end 2 is SUPPOSED to be the product
+            end1_barrier, end2_barrier = self._get_barriers(log_file)
 
-            # "Backward" XYZ file is associated with the "Right" barrier value
-            rhs_xyz_file = run_dir / "backward_end_opt.xyz"
-            rhs_elements, rhs_geometry = self._parse_opt_geo(rhs_xyz_file)
-            rhs_adj_mat = table_generator(rhs_elements, rhs_geometry)
+            # End 1: where the "backward" leg stopped (pysisyphus calls it "Right")
+            # Think "backwards" from the TS geometry, so hopefully the reactant if "intended"
+            end1_xyz_file = run_dir / "backward_end_opt.xyz"
+            end1_elements, end1_geometry = self._parse_opt_geo(end1_xyz_file)
+            end1_adj_mat = table_generator(end1_elements, end1_geometry)
 
-            irc_outcome = self._get_rxn_label(forward=lhs_adj_mat, backward=rhs_adj_mat)
+            # End 2: where the "forward" leg stopped (pysisyphus calls it "Left")
+            # Think "forwards" from the TS geometry, so hopefully the product if "intended"
+            end2_xyz_file = run_dir / "forward_end_opt.xyz"
+            end2_elements, end2_geometry = self._parse_opt_geo(end2_xyz_file)
+            end2_adj_mat = table_generator(end2_elements, end2_geometry)
 
-            if irc_outcome == 'inverse_intended': # reactant = RHS geometry
-                lhs = rhs_barrier
-                rhs = lhs_barrier
-            else: # reactant = LHS geometry
-                lhs = lhs_barrier
-                rhs= rhs_barrier
+            irc_outcome = self._get_rxn_label(forward=end2_adj_mat, backward=end1_adj_mat)
+
+            if irc_outcome == 'inverse_intended': # came back flipped: end 1 is the product
+                r2ts = end2_barrier
+                p2ts = end1_barrier
+            else: # came back as expected: end 1 is the reactant (unintended runs just keep this order)
+                r2ts = end1_barrier
+                p2ts = end2_barrier
 
             target_ts = initial_guesses[i - 1]
             irc_runs[i] = {
                 "outcome": irc_outcome,
                 "ts_geom": target_ts,
-                "lhs_barrier": lhs, # will become forward barrier of reaction
-                "rhs_barrier": rhs # will become reverse barrier of reaction
+                "r2ts_barrier": r2ts, # will become forward barrier of reaction
+                "p2ts_barrier": p2ts # will become reverse barrier of reaction
             }
-            print(f"     * TS {i} validated: {irc_outcome} with barrier of {lhs} kcal/mol")
+            print(f"     * TS {i} validated: {irc_outcome} with barrier of {r2ts} kcal/mol")
         
         self._save_results(irc_runs)
 
@@ -407,8 +411,11 @@ class PysisyphusIRCValCalculator(IRCValTask):
 
     def _get_barriers(self, log_file):
         """
-        Returns left-hand-side (forward) and right-hand-side (backward) barriers
+        Returns end 1 (reactant side) and end 2 (product side)
         in units of kcal per mol
+
+        Pysisyphus associates "Left" with the "forward from TS" side
+        and "Right" with the "backward from TS" side
         """
         with open(log_file, "r") as f:
             log_text = f.read()
@@ -426,10 +433,10 @@ class PysisyphusIRCValCalculator(IRCValTask):
         for label, value in matches:
             results[label] = float(value)
         
-        left_barrier = results['TS'] - results['Left']
-        right_barrier = results['TS'] - results['Right']
+        end1_barrier = results['TS'] - results['Right']
+        end2_barrier = results['TS'] - results['Left']
         
-        return left_barrier / Constants.kcal2kJ, right_barrier / Constants.kcal2kJ
+        return end1_barrier / Constants.kcal2kJ, end2_barrier / Constants.kcal2kJ
 
 class OrcaIRCValCalculator(IRCValTask):
     def __init__(self, *args, **kwargs):
@@ -580,8 +587,8 @@ class OrcaIRCValCalculator(IRCValTask):
             irc_runs[i] = {
                 "outcome": irc_outcome,
                 "ts_geom": target_ts,
-                "lhs_barrier": lhs,
-                "rhs_barrier": rhs
+                "r2ts_barrier": lhs,
+                "p2ts_barrier": rhs
             }
             print(f"     * TS {i} validated: {irc_outcome} with barrier of {lhs} kcal/mol")
         
